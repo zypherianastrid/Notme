@@ -1,0 +1,181 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+@import "@xyflow/react/dist/style.css";
+@import "./tokens.css";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--notme-bg-app);
+    color: var(--notme-text-primary);
+    font-family: var(--notme-font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    border-color: var(--notme-border);
+  }
+
+  code,
+  pre,
+  kbd {
+    font-family: var(--notme-font-mono);
+  }
+}
+
+.notme-glass {
+  background-color: var(--notme-bg-elevated);
+  border: 1px solid var(--notme-border);
+}
+
+/* TipTap / ProseMirror Block Editor Styling */
+.notme-prosemirror h1 {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 1.25rem 0 0.5rem;
+}
+
+.notme-prosemirror h2 {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin: 1rem 0 0.4rem;
+}
+
+.notme-prosemirror h3 {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0.75rem 0 0.3rem;
+}
+
+.notme-prosemirror p {
+  margin: 0.35rem 0;
+}
+
+.notme-prosemirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--notme-text-muted);
+  pointer-events: none;
+  height: 0;
+}
+
+.notme-prosemirror blockquote {
+  border-left: 3px solid var(--notme-accent);
+  padding-left: 1rem;
+  margin: 0.75rem 0;
+  color: var(--notme-text-secondary);
+}
+
+.notme-prosemirror ul[data-type="taskList"] {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0;
+}
+
+.notme-prosemirror ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  margin: 0.3rem 0;
+}
+
+.notme-prosemirror ul[data-type="taskList"] li > label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  margin-top: 0;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.notme-prosemirror ul[data-type="taskList"] li > label > input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border-radius: 6px;
+  border: 1.5px solid var(--notme-border-strong);
+  background-color: var(--notme-bg-elevated);
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+  transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.notme-prosemirror ul[data-type="taskList"] li > label > input[type="checkbox"]:hover {
+  border-color: var(--notme-accent);
+}
+
+.notme-prosemirror ul[data-type="taskList"] li > label > input[type="checkbox"]:checked {
+  background-color: var(--notme-accent);
+  border-color: var(--notme-accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+  background-size: 12px 12px;
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.notme-prosemirror ul[data-type="taskList"] li > label > input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--notme-accent-ring);
+  outline-offset: 2px;
+}
+
+.notme-prosemirror ul[data-type="taskList"] li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.notme-prosemirror ul[data-type="taskList"] li > div > p {
+  margin: 0;
+  line-height: 24px;
+}
+
+.notme-prosemirror ul[data-type="taskList"] li[data-checked="true"] > div {
+  color: var(--notme-text-muted);
+  text-decoration: line-through;
+  transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.notme-interactive-card {
+  transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.notme-prosemirror ul[data-type="taskList"] li > div {
+  flex: 1;
+}
+
+.notme-prosemirror table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75rem 0;
+}
+
+.notme-prosemirror th,
+.notme-prosemirror td {
+  border: 1px solid var(--notme-border);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+
+.notme-prosemirror th {
+  background-color: var(--notme-bg-sidebar);
+  font-weight: 600;
+}

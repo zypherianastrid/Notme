@@ -1,0 +1,30 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-installer/
+src-tauri/target/
+
+# Local test caches & transient captures
+.pytest_cache/
+tests/__pycache__/
+tests/screenshots/
+
+# Local SQLite databases & environment files
+*.db
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.env.local
+.env.*.local
+
+# External design & reference archives (not part of Notme source tree)
+AFFiNE-canary/
+AFFiNE-canary.zip
+Notme — UI Design-project/
+Notme — UI Design-project.zip
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.log

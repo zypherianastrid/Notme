@@ -1,0 +1,174 @@
+/* Notme Design Tokens — derived directly from Notme UI Design reference */
+
+:root {
+  color-scheme: light;
+
+  /* Typography */
+  --notme-font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --notme-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Light Mode Surfaces */
+  --notme-bg-app: #ffffff;
+  --notme-bg-subtle: #fbfbfa;
+  --notme-bg-titlebar: #f4f4f2;
+  --notme-bg-sidebar: #f9f9f7;
+  --notme-bg-elevated: #ffffff;
+  --notme-bg-glass: #ffffff;
+  --notme-bg-backdrop: rgba(20, 22, 28, 0.35);
+  --notme-bg-code: #16181d;
+
+  /* Light Mode Text */
+  --notme-text-primary: #1f2328;
+  --notme-text-secondary: #3b4048;
+  --notme-text-muted: #5f6672;
+  --notme-text-code: #e6e8eb;
+  --notme-text-code-muted: #a5adba;
+
+  /* Light Mode Borders & Hairlines */
+  --notme-border: #e6e6e2;
+  --notme-border-strong: #b4bac4;
+  --notme-border-subtle: #c5cad3;
+  --notme-border-glass: #e6e6e2;
+
+  /* Default Accent: Indigo */
+  --notme-accent: #4f46e5;
+  --notme-accent-hover: #4338ca;
+  --notme-accent-ring: #4f46e5;
+  --notme-accent-soft: #eeedfd;
+  --notme-accent-tint: #f4f3ff;
+  --notme-accent-border: #dddafb;
+  --notme-accent-text: #3730a3;
+  --notme-accent-foreground: #ffffff;
+
+  /* Semantic Status */
+  --notme-success-bg: #e6f4ea;
+  --notme-success-text: #14532d;
+  --notme-warning-bg: #fef3c7;
+  --notme-warning-text: #78350f;
+  --notme-danger-bg: #fdecec;
+  --notme-danger-text: #7f1d1d;
+
+  /* Elevation & Radii */
+  --notme-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.06);
+  --notme-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.14);
+  --notme-shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.25);
+
+  --notme-radius-sm: 6px;
+  --notme-radius-md: 8px;
+  --notme-radius-lg: 10px;
+  --notme-radius-card: 12px;
+  --notme-radius-modal: 16px;
+  --notme-radius-pill: 999px;
+
+  /* Layout Dimensions */
+  --notme-titlebar-height: 42px;
+  --notme-sidebar-width: 248px;
+
+  /* Scrollbar */
+  --notme-scrollbar-track: transparent;
+  --notme-scrollbar-thumb: rgba(95, 102, 114, 0.25);
+  --notme-scrollbar-thumb-hover: rgba(95, 102, 114, 0.45);
+  scrollbar-color: var(--notme-scrollbar-thumb) var(--notme-scrollbar-track);
+  accent-color: var(--notme-accent);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --notme-bg-app: #16181d;
+  --notme-bg-subtle: #181b21;
+  --notme-bg-titlebar: #1d2026;
+  --notme-bg-sidebar: #1a1d22;
+  --notme-bg-elevated: #1d2026;
+  --notme-bg-glass: #1d2026;
+  --notme-bg-backdrop: rgba(0, 0, 0, 0.55);
+  --notme-bg-code: #121418;
+
+  --notme-text-primary: #e6e8eb;
+  --notme-text-secondary: #c5cbd3;
+  --notme-text-muted: #9aa3b0;
+
+  --notme-border: #2b2f37;
+  --notme-border-strong: #343944;
+  --notme-border-subtle: #2f343e;
+  --notme-border-glass: #343944;
+
+  --notme-accent-ring: #7c75f5;
+  --notme-accent-soft: #2a2750;
+  --notme-accent-tint: #232142;
+  --notme-accent-border: #3c3773;
+  --notme-accent-text: #b4aeff;
+
+  --notme-success-bg: #142c1d;
+  --notme-success-text: #86efac;
+  --notme-warning-bg: #33250c;
+  --notme-warning-text: #fcd34d;
+  --notme-danger-bg: #351618;
+  --notme-danger-text: #fca5a5;
+
+  --notme-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
+  --notme-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --notme-shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.55);
+
+  --notme-scrollbar-thumb: rgba(154, 163, 176, 0.24);
+  --notme-scrollbar-thumb-hover: rgba(154, 163, 176, 0.45);
+}
+
+/* Accent Theme Presets (matching Settings.dc.html) */
+:root[data-accent="teal"] {
+  --notme-accent: #0f766e;
+  --notme-accent-hover: #0d5c56;
+  --notme-accent-ring: #14b8a6;
+  --notme-accent-soft: #e6f6f4;
+  --notme-accent-tint: #f0fdfa;
+  --notme-accent-border: #99f6e4;
+  --notme-accent-text: #115e59;
+}
+:root[data-theme="dark"][data-accent="teal"] {
+  --notme-accent-soft: #133532;
+  --notme-accent-tint: #102a28;
+  --notme-accent-border: #1d4f4b;
+  --notme-accent-text: #5eead4;
+}
+
+:root[data-accent="rose"] {
+  --notme-accent: #be185d;
+  --notme-accent-hover: #9d174d;
+  --notme-accent-ring: #f43f5e;
+  --notme-accent-soft: #fce7f3;
+  --notme-accent-tint: #fdf2f8;
+  --notme-accent-border: #fbcfe8;
+  --notme-accent-text: #9d174d;
+}
+:root[data-theme="dark"][data-accent="rose"] {
+  --notme-accent-soft: #3d182b;
+  --notme-accent-tint: #2d1220;
+  --notme-accent-border: #5e2441;
+  --notme-accent-text: #f9a8d4;
+}
+
+:root[data-accent="orange"] {
+  --notme-accent: #c2410c;
+  --notme-accent-hover: #9a3412;
+  --notme-accent-ring: #f97316;
+  --notme-accent-soft: #ffedd5;
+  --notme-accent-tint: #fff7ed;
+  --notme-accent-border: #fed7aa;
+  --notme-accent-text: #9a3412;
+}
+:root[data-theme="dark"][data-accent="orange"] {
+  --notme-accent-soft: #3b2012;
+  --notme-accent-tint: #2c170d;
+  --notme-accent-border: #5e331c;
+  --notme-accent-text: #fdba74;
+}
+
+@media (forced-colors: active) {
+  :root,
+  :root[data-theme="dark"] {
+    --notme-bg-app: Canvas;
+    --notme-text-primary: CanvasText;
+    --notme-border: ButtonBorder;
+    --notme-accent: Highlight;
+  }
+}
