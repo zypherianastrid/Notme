@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
+import DOMPurify from "dompurify";
 import { Check, Copy, GitBranch, Pencil, Trash2 } from "lucide-react";
 import { NotmeButton, NotmeTextarea, notmeToast } from "@/components/ui";
 
@@ -11,12 +12,13 @@ const MERMAID_PRESETS = [
 
 let mermaidInitialized = false;
 
-// [OPTIMASI-#2] Sanitasi SVG Mermaid untuk mencegah injeksi script atau event handler inline (XSS).
+// [TAHAP-1 F-05] Sanitasi SVG Mermaid berbasis DOMPurify (menolak foreignObject/script/use/handler).
 function sanitizeMermaidSvg(rawSvg: string): string {
-  return rawSvg
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/javascript\s*:/gi, "");
+  return DOMPurify.sanitize(rawSvg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    FORBID_TAGS: ["foreignObject", "script", "iframe", "object", "embed", "use"],
+    FORBID_ATTR: ["onload", "onerror", "onclick", "onmouseover", "onfocus", "xlink:href"],
+  });
 }
 
 export function MermaidView({ node, updateAttributes, deleteNode }: NodeViewProps) {
@@ -37,6 +39,7 @@ export function MermaidView({ node, updateAttributes, deleteNode }: NodeViewProp
             startOnLoad: false,
             theme: "neutral",
             securityLevel: "strict",
+            flowchart: { htmlLabels: false },
           });
           mermaidInitialized = true;
         }
@@ -97,7 +100,7 @@ export function MermaidView({ node, updateAttributes, deleteNode }: NodeViewProp
           variant="ghost"
           size="icon-sm"
           aria-label="Hapus diagram"
-          className="opacity-0 transition-opacity group-hover:opacity-100"
+          className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
           onClick={() => deleteNode()}
         >
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

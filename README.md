@@ -140,20 +140,39 @@ bunx tauri dev
 "build installer.bat"
 ```
 Installer output:
-- `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Notme_0.1.0_x64-setup.exe`
-- `dist-installer/Notme_0.1.0_x64-setup.exe`
+- `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Notme_0.2.0_x64-setup.exe`
+- `dist-installer/Notme_0.2.0_x64-setup.exe`
 
 ### Run Automated Checks
 ```bash
 bun run typecheck
+bun run build
 cargo test --manifest-path src-tauri/Cargo.toml
-python -m pytest tests/verify_stage1.py tests/verify_stage5.py tests/verify_stage6.py tests/verify_stage7.py tests/verify_stage8.py tests/verify_stage9_affine.py tests/verify_stage10_notion_parity.py -v
-python -m pytest tests/verify_stage2.py tests/verify_stage3.py tests/verify_stage4.py -v
+cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+python -m pytest tests/ -v
 ```
+
+---
+
+## Local Storage, Privacy & Backup
+
+Notme is **100% offline-first** with zero cloud telemetry or external font/analytics requests:
+- **SQLite Database (WAL + FTS5):** `%LOCALAPPDATA%\app.notme.workspace\notme.db`
+- **Media Attachments:** `%LOCALAPPDATA%\app.notme.workspace\assets\`
+- **Diagnostic Logs:** `%LOCALAPPDATA%\app.notme.workspace\logs\` (also accessible via **Settings → Data & Ekspor → Buka Folder Log**)
+- **Backup & Portability:** Use **Ekspor & Impor → JSON Backup** to back up pages, hierarchy, databases, rows, tags, links, and version snapshots.
+
+---
+
+## Licensing & Release Notes
+- License: [LICENSE](./LICENSE) (MIT)
+- Release History: [CHANGELOG.md](./CHANGELOG.md)
+- Open-Source Attributions: [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
+- Public Installer Distribution: Configure Windows Authenticode signing and `TAURI_SIGNING_PRIVATE_KEY` secrets in `.github/workflows/ci.yml` prior to public releases.
 
 ---
 
 ## Releases
 
 Download installer Windows 64-bit siap pakai pada halaman [GitHub Releases](https://github.com/zypherianastrid/Notme/releases):
-- **`Notme_0.1.0_x64-setup.exe`** — Installer NSIS Windows x64 (`v0.1.0`).
+- **`Notme_0.2.0_x64-setup.exe`** — Installer NSIS Windows x64 (`v0.2.0`).

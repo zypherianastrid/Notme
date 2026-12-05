@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Columns2,
@@ -19,15 +19,22 @@ import {
   NotmeToaster,
   NotmeTooltip,
   NotmeTooltipProvider,
+  notmeToast,
   type NotmeTitlebarTab,
 } from "@/components/ui";
 import { CommandPalette } from "@/features/command-palette/CommandPalette";
-import { DesignSystemShowcase } from "@/features/design-system/DesignSystemShowcase";
+import { flushAllPendingEditorSaves } from "@/features/editor/flushSaves";
 import { GlobalSearchModal } from "@/features/search/GlobalSearchModal";
 import { WorkspaceShell } from "@/features/workspace/WorkspaceShell";
 import { NotmeMotionProvider } from "@/lib/motion";
-import { tauriApi } from "@/lib/tauri-api";
+import { isTauriRuntime, tauriApi, toPageSummary } from "@/lib/tauri-api";
 import { useWorkspaceStore } from "@/stores";
+
+const DesignSystemShowcase = lazy(() =>
+  import("@/features/design-system/DesignSystemShowcase").then((m) => ({
+    default: m.DesignSystemShowcase,
+  }))
+);
 
 const DEMO_TABS: NotmeTitlebarTab[] = [
   { id: "roadmap", title: "Product Roadmap", icon: <FileText className="h-3.5 w-3.5" aria-hidden="true" />, closable: true },
@@ -70,7 +77,15 @@ function ShowcasePreviewApp() {
         }
       />
       <main className="flex min-h-0 flex-1 overflow-hidden">
-        <DesignSystemShowcase />
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center text-sm text-[var(--notme-text-muted)]">
+              Memuat showcase sistem desain...
+            </div>
+          }
+        >
+          <DesignSystemShowcase />
+        </Suspense>
       </main>
     </div>
   );
@@ -95,12 +110,41 @@ function NotmeWorkspaceApp() {
     toggleSidebar,
     toggleSplitPane,
     toggleFocusMode,
+    hydrateFromSqlKv,
   } = useWorkspaceStore();
+
+  useEffect(() => {
+    void hydrateFromSqlKv();
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    let allowingClose = false;
+    void import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) =>
+        getCurrentWindow().onCloseRequested(async (event) => {
+          if (allowingClose) return;
+          event.preventDefault();
+          await flushAllPendingEditorSaves();
+          allowingClose = true;
+          await getCurrentWindow().close();
+        })
+      )
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {
+        // ignore outside desktop window context
+      });
+    return () => {
+      unlisten?.();
+    };
+  }, [hydrateFromSqlKv]);
 
   const { data: health } = useQuery({
     queryKey: ["app-health"],
     queryFn: () => tauriApi.appHealth(),
   });
+  const creatingTabRef = useRef(false);
+  const lastTabCreateMsRef = useRef(0);
 
   const { data: workspaces } = useQuery({
     queryKey: ["workspaces"],
@@ -130,25 +174,28 @@ function NotmeWorkspaceApp() {
   }, [allPages, setPages]);
 
   const handleNewTab = async () => {
-    if (!activeWorkspaceId) return;
-    const created = await tauriApi.createPage({
-      workspaceId: activeWorkspaceId,
-      title: "Halaman Baru",
-      icon: "file-text",
-    });
-    upsertPageSummary({
-      id: created.id,
-      workspaceId: created.workspaceId,
-      parentId: created.parentId,
-      title: created.title,
-      icon: created.icon,
-      isFavorite: created.isFavorite,
-      isTrashed: created.isTrashed,
-      trashedAt: created.trashedAt,
-      sortOrder: created.sortOrder,
-      updatedAt: created.updatedAt,
-    });
-    openPageInTab(created.id, created.title, true);
+    const now = Date.now();
+    if (!activeWorkspaceId || creatingTabRef.current || now - lastTabCreateMsRef.current < 350) {
+      return;
+    }
+    creatingTabRef.current = true;
+    lastTabCreateMsRef.current = now;
+    try {
+      const created = await tauriApi.createPage({
+        workspaceId: activeWorkspaceId,
+        title: "Halaman Baru",
+        icon: "file-text",
+      });
+      upsertPageSummary(toPageSummary(created));
+      openPageInTab(created.id, created.title, true);
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal membuka tab halaman baru",
+        description: err instanceof Error ? err.message : "Periksa penyimpanan lokal.",
+      });
+    } finally {
+      creatingTabRef.current = false;
+    }
   };
 
   const titlebarTabs: NotmeTitlebarTab[] = tabs.map((t) => ({
@@ -191,7 +238,7 @@ function NotmeWorkspaceApp() {
                 icon={<Database className="h-3 w-3" aria-hidden="true" />}
                 className="mr-1 hidden sm:inline-flex"
               >
-                {health ? `${health.dbEngine} · FTS5` : "Local SQLite"}
+                {health ? "Local · Offline" : "Local · Ready"}
               </NotmeBadge>
 
               <NotmeTooltip content="Tampilkan / Sembunyikan Sidebar">

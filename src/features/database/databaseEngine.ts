@@ -124,30 +124,78 @@ function getPropValueByName(
 ): unknown {
   const byId = rowValues[name];
   if (byId !== undefined) return byId;
-  const found = properties.find((p) => p.name.toLowerCase() === name.toLowerCase());
-  return found ? rowValues[found.id] : undefined;
+  const lower = name.toLowerCase();
+  const found = properties.find(
+    (p) => p.name.toLowerCase() === lower || p.id.toLowerCase() === lower
+  );
+  if (found) return rowValues[found.id];
+  const ciKey = Object.keys(rowValues).find((k) => k.toLowerCase() === lower);
+  return ciKey ? rowValues[ciKey] : undefined;
 }
 
-function tokenizeArithmetic(expr: string): string[] {
-  const tokens: string[] = [];
+type FormulaValue = number | string | boolean;
+
+type FormulaToken =
+  | { type: "number"; value: number }
+  | { type: "string"; value: string }
+  | { type: "bool"; value: boolean }
+  | { type: "ident"; value: string }
+  | { type: "op"; value: string };
+
+function tokenizeFormula(expr: string): FormulaToken[] {
+  const tokens: FormulaToken[] = [];
   let i = 0;
+  const twoCharOps = ["==", "!=", ">=", "<=", "&&", "||"];
+  const oneCharOps = new Set(["+", "-", "*", "/", "%", "(", ")", ",", "!", "<", ">"]);
+
   while (i < expr.length) {
     const ch = expr[i];
     if (/\s/.test(ch)) {
       i++;
       continue;
     }
-    if ("+-*/()".includes(ch)) {
-      tokens.push(ch);
+    const pair = expr.slice(i, i + 2);
+    if (twoCharOps.includes(pair)) {
+      tokens.push({ type: "op", value: pair });
+      i += 2;
+      continue;
+    }
+    if (oneCharOps.has(ch)) {
+      tokens.push({ type: "op", value: ch });
       i++;
       continue;
     }
-    if (/[0-9.]/.test(ch)) {
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i++;
+      let str = "";
+      while (i < expr.length && expr[i] !== quote) {
+        if (expr[i] === "\\" && i + 1 < expr.length) {
+          i++;
+        }
+        str += expr[i++];
+      }
+      if (i < expr.length && expr[i] === quote) i++;
+      tokens.push({ type: "string", value: str });
+      continue;
+    }
+    if (/[0-9]/.test(ch) || (ch === "." && i + 1 < expr.length && /[0-9]/.test(expr[i + 1]))) {
       let num = "";
       while (i < expr.length && /[0-9.]/.test(expr[i])) {
         num += expr[i++];
       }
-      tokens.push(num);
+      const parsed = Number(num);
+      tokens.push({ type: "number", value: Number.isFinite(parsed) ? parsed : 0 });
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let ident = "";
+      while (i < expr.length && /[A-Za-z0-9_]/.test(expr[i])) {
+        ident += expr[i++];
+      }
+      if (ident === "true") tokens.push({ type: "bool", value: true });
+      else if (ident === "false") tokens.push({ type: "bool", value: false });
+      else tokens.push({ type: "ident", value: ident });
       continue;
     }
     i++;
@@ -155,49 +203,47 @@ function tokenizeArithmetic(expr: string): string[] {
   return tokens;
 }
 
-function evalArithmetic(expr: string): number {
-  const tokens = tokenizeArithmetic(expr);
-  let pos = 0;
-
-  function parseExpression(): number {
-    let val = parseTerm();
-    while (pos < tokens.length && (tokens[pos] === "+" || tokens[pos] === "-")) {
-      const op = tokens[pos++];
-      const rhs = parseTerm();
-      val = op === "+" ? val + rhs : val - rhs;
-    }
-    return val;
-  }
-
-  function parseTerm(): number {
-    let val = parseFactor();
-    while (pos < tokens.length && (tokens[pos] === "*" || tokens[pos] === "/")) {
-      const op = tokens[pos++];
-      const rhs = parseFactor();
-      val = op === "*" ? val * rhs : rhs === 0 ? 0 : val / rhs;
-    }
-    return val;
-  }
-
-  function parseFactor(): number {
-    if (tokens[pos] === "(") {
-      pos++;
-      const inner = parseExpression();
-      if (tokens[pos] === ")") pos++;
-      return inner;
-    }
-    if (tokens[pos] === "-") {
-      pos++;
-      return -parseFactor();
-    }
-    const raw = tokens[pos++];
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-
-  return tokens.length === 0 ? 0 : parseExpression();
+function toNum(v: FormulaValue): number {
+  if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  const n = Number(v);
+  return Number.isFinite(n) && v.trim() !== "" ? n : 0;
 }
 
+function toBool(v: FormulaValue): boolean {
+  if (typeof v === "boolean") return v;
+  if (typeof v === "number") return v !== 0 && !Number.isNaN(v);
+  const s = v.trim().toLowerCase();
+  return s !== "" && s !== "false" && s !== "0";
+}
+
+function compareValues(lhs: FormulaValue, rhs: FormulaValue): number {
+  if (typeof lhs === "number" && typeof rhs === "number") {
+    return lhs === rhs ? 0 : lhs < rhs ? -1 : 1;
+  }
+  if (typeof lhs === "string" || typeof rhs === "string") {
+    return String(lhs).localeCompare(String(rhs));
+  }
+  const ln = toNum(lhs);
+  const rn = toNum(rhs);
+  return ln === rn ? 0 : ln < rn ? -1 : 1;
+}
+
+function valuesEqual(lhs: FormulaValue, rhs: FormulaValue): boolean {
+  if (typeof lhs === "boolean" || typeof rhs === "boolean") {
+    return toBool(lhs) === toBool(rhs);
+  }
+  if (typeof lhs === "number" && typeof rhs === "number") {
+    return lhs === rhs;
+  }
+  return String(lhs) === String(rhs);
+}
+
+/**
+ * Evaluates Notion-style formulas safely without eval().
+ * Supports prop(), dateBetween(), if(), round(), sum(), min(), max(), abs(), concat(), len(),
+ * plus boolean, comparison (==, !=, <, <=, >, >=), logical (&&, ||, !), and arithmetic operators.
+ */
 export function evaluateFormula(
   formula: string,
   rowValues: Record<string, unknown>,
@@ -207,53 +253,181 @@ export function evaluateFormula(
   if (!trimmed) return "";
 
   try {
-    // Handle dateBetween("d1", "d2") or dateBetween(prop("Start"), prop("Due"))
-    const dateBetweenMatch = trimmed.match(/^dateBetween\((.+),(.+)\)$/i);
-    if (dateBetweenMatch) {
-      const resolveDate = (arg: string) => {
-        const propRef = arg.trim().match(/^prop\(["'](.+?)["']\)$/);
-        const raw = propRef
-          ? String(getPropValueByName(propRef[1], rowValues, properties) ?? "")
-          : arg.trim().replace(/^["']|["']$/g, "");
-        return parseISO(raw);
-      };
-      const d1 = resolveDate(dateBetweenMatch[1]);
-      const d2 = resolveDate(dateBetweenMatch[2]);
-      if (!Number.isNaN(d1.getTime()) && !Number.isNaN(d2.getTime())) {
-        return differenceInCalendarDays(d2, d1);
+    const tokens = tokenizeFormula(trimmed);
+    if (tokens.length === 0) return "";
+    let pos = 0;
+
+    const peek = () => tokens[pos];
+    const matchOp = (op: string): boolean => {
+      const tok = tokens[pos];
+      if (tok && tok.type === "op" && tok.value === op) {
+        pos++;
+        return true;
+      }
+      return false;
+    };
+
+    const parseOr = (): FormulaValue => {
+      let val = parseAnd();
+      while (matchOp("||")) {
+        const rhs = parseAnd();
+        val = toBool(val) || toBool(rhs);
+      }
+      return val;
+    };
+
+    const parseAnd = (): FormulaValue => {
+      let val = parseEquality();
+      while (matchOp("&&")) {
+        const rhs = parseEquality();
+        val = toBool(val) && toBool(rhs);
+      }
+      return val;
+    };
+
+    const parseEquality = (): FormulaValue => {
+      let val = parseComparison();
+      while (true) {
+        if (matchOp("==")) {
+          val = valuesEqual(val, parseComparison());
+        } else if (matchOp("!=")) {
+          val = !valuesEqual(val, parseComparison());
+        } else {
+          break;
+        }
+      }
+      return val;
+    };
+
+    const parseComparison = (): FormulaValue => {
+      let val = parseAdditive();
+      while (true) {
+        if (matchOp(">=")) val = compareValues(val, parseAdditive()) >= 0;
+        else if (matchOp("<=")) val = compareValues(val, parseAdditive()) <= 0;
+        else if (matchOp(">")) val = compareValues(val, parseAdditive()) > 0;
+        else if (matchOp("<")) val = compareValues(val, parseAdditive()) < 0;
+        else break;
+      }
+      return val;
+    };
+
+    const parseAdditive = (): FormulaValue => {
+      let val = parseMultiplicative();
+      while (true) {
+        if (matchOp("+")) {
+          const rhs = parseMultiplicative();
+          val = typeof val === "string" || typeof rhs === "string"
+            ? `${val}${rhs}`
+            : toNum(val) + toNum(rhs);
+        } else if (matchOp("-")) {
+          val = toNum(val) - toNum(parseMultiplicative());
+        } else {
+          break;
+        }
+      }
+      return val;
+    };
+
+    const parseMultiplicative = (): FormulaValue => {
+      let val = parseUnary();
+      while (true) {
+        if (matchOp("*")) {
+          val = toNum(val) * toNum(parseUnary());
+        } else if (matchOp("/")) {
+          const rhs = toNum(parseUnary());
+          val = rhs === 0 ? 0 : toNum(val) / rhs;
+        } else if (matchOp("%")) {
+          const rhs = toNum(parseUnary());
+          val = rhs === 0 ? 0 : toNum(val) % rhs;
+        } else {
+          break;
+        }
+      }
+      return val;
+    };
+
+    const parseUnary = (): FormulaValue => {
+      if (matchOp("!")) return !toBool(parseUnary());
+      if (matchOp("-")) return -toNum(parseUnary());
+      if (matchOp("+")) return toNum(parseUnary());
+      return parsePrimary();
+    };
+
+    const invokeBuiltin = (name: string, args: FormulaValue[]): FormulaValue => {
+      const fn = name.toLowerCase();
+      if (fn === "prop") {
+        const propName = String(args[0] ?? "");
+        const raw = getPropValueByName(propName, rowValues, properties);
+        if (typeof raw === "boolean") return raw;
+        if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
+        if (raw === null || raw === undefined) return "";
+        return String(raw);
+      }
+      if (fn === "datebetween") {
+        const d1 = parseISO(String(args[0] ?? ""));
+        const d2 = parseISO(String(args[1] ?? ""));
+        return !Number.isNaN(d1.getTime()) && !Number.isNaN(d2.getTime())
+          ? differenceInCalendarDays(d2, d1)
+          : 0;
+      }
+      if (fn === "if") {
+        return toBool(args[0] ?? false) ? (args[1] ?? "") : (args[2] ?? "");
+      }
+      if (fn === "round") {
+        return Math.round(toNum(args[0] ?? 0));
+      }
+      if (fn === "abs") {
+        return Math.abs(toNum(args[0] ?? 0));
+      }
+      if (fn === "sum") {
+        return args.reduce<number>((acc, v) => acc + toNum(v), 0);
+      }
+      if (fn === "min") {
+        return args.length ? Math.min(...args.map(toNum)) : 0;
+      }
+      if (fn === "max") {
+        return args.length ? Math.max(...args.map(toNum)) : 0;
+      }
+      if (fn === "concat") {
+        return args.map((v) => String(v ?? "")).join("");
+      }
+      if (fn === "len") {
+        return String(args[0] ?? "").length;
       }
       return 0;
-    }
+    };
 
-    // Substitute prop("...") references
-    const substituted = trimmed.replace(/prop\(["'](.+?)["']\)/g, (_m, propName) => {
-      const val = getPropValueByName(propName, rowValues, properties);
-      const num = Number(val);
-      return Number.isFinite(num) ? String(num) : "0";
-    });
+    const parsePrimary = (): FormulaValue => {
+      if (matchOp("(")) {
+        const inner = parseOr();
+        matchOp(")");
+        return inner;
+      }
+      const tok = peek();
+      if (!tok) return 0;
+      pos++;
+      if (tok.type === "number" || tok.type === "string" || tok.type === "bool") {
+        return tok.value;
+      }
+      if (tok.type === "ident") {
+        if (matchOp("(")) {
+          const args: FormulaValue[] = [];
+          if (!matchOp(")")) {
+            do {
+              args.push(parseOr());
+            } while (matchOp(","));
+            matchOp(")");
+          }
+          return invokeBuiltin(tok.value, args);
+        }
+        return tok.value;
+      }
+      return 0;
+    };
 
-    const roundMatch = substituted.match(/^round\((.+)\)$/i);
-    if (roundMatch) {
-      return Math.round(evalArithmetic(roundMatch[1]));
-    }
-
-    const sumMatch = substituted.match(/^sum\((.+)\)$/i);
-    if (sumMatch) {
-      return sumMatch[1]
-        .split(",")
-        .map((part) => evalArithmetic(part))
-        .reduce((a, b) => a + b, 0);
-    }
-
-    const ifMatch = substituted.match(/^if\((.+),(.+),(.+)\)$/i);
-    if (ifMatch) {
-      const cond = evalArithmetic(ifMatch[1]) > 0;
-      return cond
-        ? ifMatch[2].trim().replace(/^["']|["']$/g, "")
-        : ifMatch[3].trim().replace(/^["']|["']$/g, "");
-    }
-
-    return evalArithmetic(substituted);
+    const res = parseOr();
+    if (typeof res === "boolean") return res ? 1 : 0;
+    return res;
   } catch {
     return 0;
   }

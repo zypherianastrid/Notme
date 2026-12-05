@@ -42,14 +42,64 @@ export function ChartView({ properties, rows, config, onUpdateConfig }: ChartVie
 
   const { kpis, series } = useMemo(() => {
     const total = rows.length;
-    const done = rows.filter(
-      (r) => r.values.status === "Selesai" || r.values.done === true
-    ).length;
-    const inProgress = rows.filter((r) => r.values.status === "Dalam proses").length;
-    const pctDone = total === 0 ? 0 : Math.round((done / total) * 100);
+    const groupProp = properties.find((p) => p.id === groupPropId);
+    const checkboxProp = properties.find((p) => p.type === "checkbox");
+    const pct = (part: number) => (total === 0 ? 0 : Math.round((part / total) * 100));
+
+    let kpiCards: Array<{ label: string; value: string | number }>;
+    if (groupProp?.type === "select" && groupProp.options && groupProp.options.length > 0) {
+      const opts = groupProp.options.map((o) => o.label);
+      const targetOpt =
+        opts.find((l) => /^(selesai|done|closed|published)$/i.test(l)) ?? opts[opts.length - 1]!;
+      const secondaryOpt =
+        opts.find((l) => l !== targetOpt && /^(dalam proses|in progress|review)$/i.test(l)) ??
+        opts.find((l) => l !== targetOpt) ??
+        targetOpt;
+      const targetCount = rows.filter((r) => r.values[groupProp.id] === targetOpt).length;
+      const secondaryCount = rows.filter((r) => r.values[groupProp.id] === secondaryOpt).length;
+      kpiCards = [
+        { label: groupProp.id === "status" ? "Total tugas" : `Total (${groupProp.name})`, value: total },
+        { label: targetOpt, value: targetCount },
+        { label: secondaryOpt, value: secondaryCount },
+        { label: `Rasio ${targetOpt}`, value: `${pct(targetCount)}%` },
+      ];
+    } else if (groupProp?.type === "checkbox" || (!groupProp && checkboxProp)) {
+      const targetPropId = groupProp?.id ?? checkboxProp?.id ?? "done";
+      const checkedCount = rows.filter((r) => Boolean(r.values[targetPropId])).length;
+      kpiCards = [
+        { label: `Total (${groupProp?.name ?? checkboxProp?.name ?? "Item"})`, value: total },
+        { label: "Selesai", value: checkedCount },
+        { label: "Belum", value: total - checkedCount },
+        { label: "Penyelesaian", value: `${pct(checkedCount)}%` },
+      ];
+    } else if (groupProp?.type === "number" || groupProp?.type === "scale") {
+      const nums = rows
+        .map((r) => Number(r.values[groupProp.id]))
+        .filter((n) => Number.isFinite(n));
+      const sumNum = nums.reduce((a, b) => a + b, 0);
+      const avgNum = nums.length ? Number((sumNum / nums.length).toFixed(1)) : 0;
+      const maxNum = nums.length ? Math.max(...nums) : 0;
+      kpiCards = [
+        { label: `Total (${groupProp.name})`, value: total },
+        { label: "Jumlah Nilai", value: Number(sumNum.toFixed(1)) },
+        { label: "Rata-rata", value: avgNum },
+        { label: "Maksimum", value: maxNum },
+      ];
+    } else {
+      const filledCount = rows.filter((r) => {
+        const val = r.values[groupPropId];
+        return val !== undefined && val !== null && String(val).trim() !== "";
+      }).length;
+      const uniqueCount = new Set(rows.map((r) => String(r.values[groupPropId] ?? "")).filter(Boolean)).size;
+      kpiCards = [
+        { label: groupPropId === "status" ? "Total tugas" : `Total (${groupProp?.name ?? groupPropId})`, value: total },
+        { label: "Terisi", value: filledCount },
+        { label: "Nilai Unik", value: uniqueCount },
+        { label: "Cakupan", value: `${pct(filledCount)}%` },
+      ];
+    }
 
     const bucketMap = new Map<string, { count: number; sum: number; numCount: number }>();
-    const groupProp = properties.find((p) => p.id === groupPropId);
     if (groupProp?.options) {
       for (const opt of groupProp.options) {
         bucketMap.set(opt.label, { count: 0, sum: 0, numCount: 0 });
@@ -92,7 +142,7 @@ export function ChartView({ properties, rows, config, onUpdateConfig }: ChartVie
     });
 
     return {
-      kpis: { total, done, inProgress, pctDone },
+      kpis: kpiCards,
       series: computedSeries,
     };
   }, [rows, properties, groupPropId, metric, valuePropId]);
@@ -127,6 +177,7 @@ export function ChartView({ properties, rows, config, onUpdateConfig }: ChartVie
 
         <span className="text-[var(--notme-text-muted)]">Grup:</span>
         <NotmeSelect
+          triggerTestId="chart-group-select"
           value={groupPropId}
           onValueChange={(v) => onUpdateConfig({ chartGroupProp: v })}
           options={groupCandidates.map((p) => ({ value: p.id, label: p.name }))}
@@ -155,24 +206,17 @@ export function ChartView({ properties, rows, config, onUpdateConfig }: ChartVie
         )}
       </div>
 
-      {/* Real KPI Cards */}
+      {/* Dynamic KPI Cards */}
       <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-        <div className="rounded-[12px] border border-[var(--notme-border)] bg-[var(--notme-bg-elevated)] p-4">
-          <div className="text-[13px] text-[var(--notme-text-muted)]">Total tugas</div>
-          <div className="mt-1 text-[28px] font-semibold">{kpis.total}</div>
-        </div>
-        <div className="rounded-[12px] border border-[var(--notme-border)] bg-[var(--notme-bg-elevated)] p-4">
-          <div className="text-[13px] text-[var(--notme-text-muted)]">Selesai</div>
-          <div className="mt-1 text-[28px] font-semibold">{kpis.done}</div>
-        </div>
-        <div className="rounded-[12px] border border-[var(--notme-border)] bg-[var(--notme-bg-elevated)] p-4">
-          <div className="text-[13px] text-[var(--notme-text-muted)]">Dalam proses</div>
-          <div className="mt-1 text-[28px] font-semibold">{kpis.inProgress}</div>
-        </div>
-        <div className="rounded-[12px] border border-[var(--notme-border)] bg-[var(--notme-bg-elevated)] p-4">
-          <div className="text-[13px] text-[var(--notme-text-muted)]">Penyelesaian</div>
-          <div className="mt-1 text-[28px] font-semibold">{kpis.pctDone}%</div>
-        </div>
+        {kpis.map((card) => (
+          <div
+            key={card.label}
+            className="rounded-[12px] border border-[var(--notme-border)] bg-[var(--notme-bg-elevated)] p-4"
+          >
+            <div className="text-[13px] text-[var(--notme-text-muted)]">{card.label}</div>
+            <div className="mt-1 text-[28px] font-semibold">{card.value}</div>
+          </div>
+        ))}
       </div>
 
       {/* Real Data Chart + Breakdown */}

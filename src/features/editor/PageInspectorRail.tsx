@@ -1,6 +1,8 @@
-import { Clock, Eye, FileText, Link2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Clock, Eye, FileText, Link2, X } from "lucide-react";
 import { NotmeButton } from "@/components/ui";
-import type { BacklinkInfo, PageSummary } from "@/lib/tauri-api";
+import { isoToLocalDateString } from "@/lib/date";
+import { tauriApi, type BacklinkInfo, type PageSummary } from "@/lib/tauri-api";
 import { useCommandStore, useWorkspaceStore } from "@/stores";
 
 export interface OutlineHeading {
@@ -11,6 +13,7 @@ export interface OutlineHeading {
 }
 
 interface PageInspectorRailProps {
+  pageId: string;
   pageTitle: string;
   plainText?: string;
   updatedAt?: string;
@@ -19,9 +22,11 @@ interface PageInspectorRailProps {
   allPages: PageSummary[];
   onJumpToHeading: (pos: number) => void;
   onLinkUnlinkedMention?: (sourcePage: PageSummary) => void;
+  onClose?: () => void;
 }
 
 export function PageInspectorRail({
+  pageId,
   pageTitle,
   plainText = "",
   updatedAt,
@@ -30,7 +35,9 @@ export function PageInspectorRail({
   allPages,
   onJumpToHeading,
   onLinkUnlinkedMention,
+  onClose,
 }: PageInspectorRailProps) {
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const openPageInTab = useWorkspaceStore((s) => s.openPageInTab);
   const setPeekPageId = useCommandStore((s) => s.setPeekPageId);
   const backlinkPageIds = new Set(backlinks.map((b) => b.sourcePageId));
@@ -40,23 +47,48 @@ export function PageInspectorRail({
   const charCount = plainText.length;
   const readingMinutes = Math.max(1, Math.ceil(wordCount / 200));
 
-  const unlinkedMentions = allPages.filter(
-    (p) =>
-      p.title !== pageTitle &&
-      !backlinkPageIds.has(p.id) &&
-      p.title.toLowerCase().includes(pageTitle.split(" ")[0]?.toLowerCase() ?? "")
-  );
+  const searchToken = pageTitle.trim();
+  const { data: searchHits = [] } = useQuery({
+    queryKey: ["unlinked-mentions", activeWorkspaceId, pageId, searchToken],
+    queryFn: () =>
+      activeWorkspaceId && searchToken.length >= 2
+        ? tauriApi.searchWorkspace(activeWorkspaceId, searchToken, 10)
+        : Promise.resolve([]),
+    enabled: Boolean(activeWorkspaceId && searchToken.length >= 2),
+  });
+
+  const pageById = new Map(allPages.map((p) => [p.id, p]));
+  const unlinkedMentions = searchHits
+    .filter((h) => h.pageId !== pageId && !backlinkPageIds.has(h.pageId))
+    .map((h) => pageById.get(h.pageId))
+    .filter((p): p is PageSummary => Boolean(p));
 
   return (
-    <aside className="hidden w-[250px] shrink-0 flex-col gap-6 border-l border-[var(--notme-border)] bg-[var(--notme-bg-app)] px-5 py-10 lg:flex">
+    <aside
+      data-testid="page-inspector-rail"
+      className="fixed bottom-0 right-0 top-11 z-30 flex w-[260px] shrink-0 flex-col gap-6 overflow-y-auto border-l border-[var(--notme-border)] bg-[var(--notme-bg-app)] px-5 py-6 shadow-[var(--notme-shadow-lg)] lg:static lg:z-auto lg:w-[250px] lg:py-10 lg:shadow-none"
+    >
       {/* Document Info (Word Count, Reading Time — AFFiNE Doc Info) */}
       <div
         data-testid="doc-info-panel"
         className="border-b border-[var(--notme-border)] pb-4"
       >
-        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.06em] text-[var(--notme-text-muted)]">
-          <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>INFO DOKUMEN</span>
+        <div className="mb-2 flex items-center justify-between gap-1.5 text-[11px] font-semibold tracking-[0.06em] text-[var(--notme-text-muted)]">
+          <div className="flex items-center gap-1.5">
+            <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>INFO DOKUMEN</span>
+          </div>
+          {onClose && (
+            <NotmeButton
+              variant="ghost"
+              size="icon-sm"
+              className="h-6 w-6 lg:hidden"
+              aria-label="Tutup inspector"
+              onClick={onClose}
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </NotmeButton>
+          )}
         </div>
         <div className="grid grid-cols-3 gap-2 text-left">
           <div>
@@ -78,7 +110,7 @@ export function PageInspectorRail({
         </div>
         {updatedAt && (
           <div className="mt-2 text-[11px] text-[var(--notme-text-muted)]">
-            Diperbarui {updatedAt.slice(0, 10)}
+            Diperbarui {isoToLocalDateString(updatedAt)}
           </div>
         )}
       </div>

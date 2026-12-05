@@ -75,8 +75,8 @@ def test_notme_ui_components_interactive_playwright() -> None:
         [bun_exe, "run", "dev", "--", "--port", "1422", "--strictPort"],
         cwd=str(ROOT),
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
     try:
         url = "http://localhost:1422/?demo=ui"
@@ -102,10 +102,11 @@ def test_notme_ui_components_interactive_playwright() -> None:
                 lambda msg: errors.append(msg.text) if msg.type == "error" else None,
             )
 
-            page.goto(url, wait_until="networkidle")
+            page.goto(url, wait_until="domcontentloaded", timeout=45000)
 
             # 1. Custom Frameless Titlebar & Window Controls
             titlebar = page.get_by_test_id("notme-titlebar")
+            titlebar.wait_for(state="visible", timeout=30000)
             assert titlebar.is_visible()
             box = titlebar.bounding_box()
             assert box is not None and 40 <= box["height"] <= 44

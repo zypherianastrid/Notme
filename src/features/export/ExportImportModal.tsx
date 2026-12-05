@@ -18,13 +18,15 @@ import {
 import {
   pageToHtml,
   pageToMarkdown,
-  parseJsonBackupImport,
+  parseJsonBackupBundle,
   parseMarkdownImport,
   printHtmlAsPdf,
   saveTextExport,
+  stripAttachmentsFromDocJson,
   workspaceToJsonBackup,
+  type ImportedWorkspaceBundle,
 } from "@/lib/export-import";
-import { tauriApi } from "@/lib/tauri-api";
+import { tauriApi, toPageSummary, type DatabaseRow, type Snapshot } from "@/lib/tauri-api";
 import { useCommandStore, useWorkspaceStore } from "@/stores";
 
 type ExportFormat = "markdown" | "json" | "pdf" | "html";
@@ -116,17 +118,48 @@ export function ExportImportModal() {
           );
           fullPages.push(...batch);
         }
-        const databases = await tauriApi.listDatabases(activeWorkspaceId);
-        const snapshots =
-          includeHistory && activePage
-            ? await tauriApi.listSnapshots(activePage.id)
-            : [];
+        const [databases, tags, links, canvasJson, syncedBlocksJson] = await Promise.all([
+          tauriApi.listDatabases(activeWorkspaceId),
+          tauriApi.listTags(activeWorkspaceId),
+          tauriApi.listWorkspaceLinks(activeWorkspaceId),
+          tauriApi.getKv(activeWorkspaceId, "canvas_state"),
+          tauriApi.getKv(activeWorkspaceId, "synced_blocks"),
+        ]);
+        const rowGroups = await Promise.all(
+          databases.map((db) => tauriApi.listDatabaseRows(db.id))
+        );
+        const databaseRows: DatabaseRow[] = rowGroups.flat();
+        const pageTags = await Promise.all(
+          fullPages.map(async (p) => {
+            const pts = await tauriApi.listPageTags(p.id);
+            return { pageId: p.id, tagNames: pts.map((t) => t.name) };
+          })
+        );
+        let snapshots: Snapshot[] = [];
+        if (includeHistory) {
+          const snapGroups = await Promise.all(
+            fullPages.map((p) => tauriApi.listSnapshots(p.id))
+          );
+          snapshots = snapGroups.flat();
+        }
+        const exportPages = includeAttachments
+          ? fullPages
+          : fullPages.map((p) => ({
+              ...p,
+              contentJson: stripAttachmentsFromDocJson(p.contentJson),
+            }));
         const jsonContent = workspaceToJsonBackup({
           workspace,
-          pages: fullPages,
+          pages: exportPages,
           databases,
+          databaseRows,
+          tags,
+          pageTags,
+          links,
           snapshots,
           includeHistory,
+          canvasJson,
+          syncedBlocksJson,
         });
         const saved = await saveTextExport(
           `${slugBase}-backup.json`,
@@ -162,6 +195,7 @@ export function ExportImportModal() {
           snapshots,
           includeSubPages,
           includeHistory,
+          includeAttachments,
         });
         const saved = await saveTextExport(`${slugBase}.md`, md, "text/markdown");
         if (saved) {
@@ -173,7 +207,11 @@ export function ExportImportModal() {
         return;
       }
 
-      const htmlDoc = pageToHtml(activePage, { subPages, includeSubPages });
+      const htmlDoc = pageToHtml(activePage, {
+        subPages,
+        includeSubPages,
+        includeAttachments,
+      });
       if (format === "html") {
         const saved = await saveTextExport(`${slugBase}.html`, htmlDoc, "text/html");
         if (saved) {
@@ -206,36 +244,139 @@ export function ExportImportModal() {
       for (const file of list) {
         const text = await file.text();
         const isJson = file.name.toLowerCase().endsWith(".json");
-        const items = isJson
-          ? parseJsonBackupImport(text)
-          : [parseMarkdownImport(file.name, text)];
+        const bundle: ImportedWorkspaceBundle = isJson
+          ? parseJsonBackupBundle(text)
+          : {
+              pages: [parseMarkdownImport(file.name, text)],
+              databases: [],
+              databaseRows: [],
+              tags: [],
+              pageTags: [],
+              links: [],
+              canvasJson: null,
+              syncedBlocksJson: null,
+            };
 
-        for (const item of items) {
+        const pageIdMap = new Map<string, string>();
+        const createdPairs: { item: (typeof bundle.pages)[number]; newId: string }[] = [];
+
+        for (const item of bundle.pages) {
           const created = await tauriApi.createPage({
             workspaceId: activeWorkspaceId,
             title: item.title,
             icon: item.icon,
+            kind: item.kind ?? "doc",
             contentJson: item.contentJson,
             plainText: item.plainText,
           });
-          upsertPageSummary({
-            id: created.id,
-            workspaceId: created.workspaceId,
-            parentId: created.parentId,
-            title: created.title,
-            icon: created.icon,
-            isFavorite: created.isFavorite,
-            isTrashed: created.isTrashed,
-            trashedAt: created.trashedAt,
-            sortOrder: created.sortOrder,
-            updatedAt: created.updatedAt,
-          });
+          if (item.oldId) pageIdMap.set(item.oldId, created.id);
+          createdPairs.push({ item, newId: created.id });
+          upsertPageSummary(toPageSummary(created));
           lastCreated = { id: created.id, title: created.title };
           importedCount += 1;
+        }
+
+        // Restore hierarchy, favorites, cover URLs, and wikiLink ID remapping
+        for (const { item, newId } of createdPairs) {
+          if (item.parentId && pageIdMap.has(item.parentId)) {
+            await tauriApi.movePage(newId, pageIdMap.get(item.parentId)!, item.sortOrder ?? 0);
+          }
+          let remappedJson = item.contentJson;
+          if (pageIdMap.size > 0 && remappedJson.includes("wikiLink")) {
+            for (const [oldPid, newPid] of pageIdMap.entries()) {
+              remappedJson = remappedJson.split(`"pageId":"${oldPid}"`).join(`"pageId":"${newPid}"`);
+            }
+          }
+          if (item.isFavorite || item.coverUrl || remappedJson !== item.contentJson) {
+            const updated = await tauriApi.updatePage({
+              id: newId,
+              isFavorite: item.isFavorite,
+              coverUrl: item.coverUrl ?? undefined,
+              contentJson: remappedJson !== item.contentJson ? remappedJson : undefined,
+            });
+            upsertPageSummary(toPageSummary(updated));
+          }
+        }
+
+        // Restore relational databases & rows
+        const dbIdMap = new Map<string, string>();
+        for (const db of bundle.databases) {
+          const createdDb = await tauriApi.createDatabase({
+            workspaceId: activeWorkspaceId,
+            pageId: db.pageId ? pageIdMap.get(db.pageId) ?? null : null,
+            title: db.title,
+            schemaJson: db.schemaJson,
+            viewsJson: db.viewsJson,
+          });
+          dbIdMap.set(db.oldId, createdDb.id);
+        }
+        for (const row of bundle.databaseRows) {
+          const targetDbId = dbIdMap.get(row.databaseId);
+          if (!targetDbId) continue;
+          await tauriApi.upsertDatabaseRow({
+            databaseId: targetDbId,
+            pageId: row.pageId ? pageIdMap.get(row.pageId) ?? null : null,
+            propertiesJson: row.propertiesJson,
+            sortOrder: row.sortOrder,
+          });
+        }
+
+        // Restore tags & page-tag assignments
+        const tagIdByName = new Map<string, string>();
+        for (const t of bundle.tags) {
+          const createdTag = await tauriApi.createTag({
+            workspaceId: activeWorkspaceId,
+            name: t.name,
+            color: t.color,
+          });
+          tagIdByName.set(createdTag.name, createdTag.id);
+        }
+        for (const pt of bundle.pageTags) {
+          const newPid = pageIdMap.get(pt.pageId);
+          if (!newPid) continue;
+          for (const tagName of pt.tagNames) {
+            const tagId = tagIdByName.get(tagName);
+            if (tagId) await tauriApi.assignPageTag(newPid, tagId);
+          }
+        }
+
+        // Restore wiki links
+        const linksBySource = new Map<string, { targetPageId: string; linkText: string }[]>();
+        for (const l of bundle.links) {
+          const src = pageIdMap.get(l.sourcePageId);
+          const tgt = pageIdMap.get(l.targetPageId);
+          if (!src || !tgt || src === tgt) continue;
+          const listForSrc = linksBySource.get(src) ?? [];
+          listForSrc.push({ targetPageId: tgt, linkText: l.linkText });
+          linksBySource.set(src, listForSrc);
+        }
+        for (const [src, targets] of linksBySource.entries()) {
+          await tauriApi.syncPageLinks(activeWorkspaceId, src, targets);
+        }
+
+        if (bundle.canvasJson) {
+          await tauriApi.setKv(activeWorkspaceId, "canvas_state", bundle.canvasJson);
+          try {
+            localStorage.setItem(`notme_edgeless_canvas_v2:${activeWorkspaceId}`, bundle.canvasJson);
+          } catch {
+            // ignore
+          }
+        }
+        if (bundle.syncedBlocksJson) {
+          await tauriApi.setKv(activeWorkspaceId, "synced_blocks", bundle.syncedBlocksJson);
+          try {
+            localStorage.setItem(`notme_synced_blocks_v1:${activeWorkspaceId}`, bundle.syncedBlocksJson);
+          } catch {
+            // ignore
+          }
         }
       }
 
       await queryClient.invalidateQueries({ queryKey: ["pages", activeWorkspaceId] });
+      await queryClient.invalidateQueries({ queryKey: ["workspace-links", activeWorkspaceId] });
+      await queryClient.invalidateQueries({ queryKey: ["workspace-tags", activeWorkspaceId] });
+      await queryClient.invalidateQueries({ queryKey: ["page-database"] });
+      await queryClient.invalidateQueries({ queryKey: ["database-rows"] });
       if (lastCreated) {
         openPageInTab(lastCreated.id, lastCreated.title);
       }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -29,11 +29,11 @@ import {
   notmeToast,
 } from "@/components/ui";
 import { NOTME_TRANSITIONS, pageTransitionVariants } from "@/lib/motion";
+import { getLocalDateString } from "@/lib/date";
 import { tauriApi, type Page } from "@/lib/tauri-api";
 import { useWorkspaceStore } from "@/stores";
 import {
   applyFiltersAndSorts,
-  getDefaultSprintRows,
   getDefaultSprintSchema,
   parseViewConfig,
   serializeViewConfig,
@@ -48,12 +48,17 @@ import { DatabaseRowModal } from "./DatabaseRowModal";
 import { PropertyEditorModal } from "./PropertyEditorModal";
 import { BoardView } from "./views/BoardView";
 import { CalendarView } from "./views/CalendarView";
-import { ChartView } from "./views/ChartView";
 import { FormView } from "./views/FormView";
 import { GalleryView } from "./views/GalleryView";
 import { ListView } from "./views/ListView";
 import { TableView } from "./views/TableView";
 import { TimelineView } from "./views/TimelineView";
+
+const ChartView = lazy(() =>
+  import("./views/ChartView").then((m) => ({
+    default: m.ChartView,
+  }))
+);
 
 const VIEW_TABS: { id: DatabaseViewType; label: string; icon: ReactNode }[] = [
   { id: "table", label: "Table", icon: <Table2 className="h-4 w-4" aria-hidden="true" /> },
@@ -92,26 +97,16 @@ export function DatabaseView({ page }: { page: Page }) {
     queryKey: ["page-database", page.workspaceId, page.id],
     queryFn: async () => {
       const existing = await tauriApi.listDatabases(page.workspaceId);
-      const match = existing.find((d) => d.pageId === page.id || d.title === page.title);
+      const match = existing.find((d) => d.pageId === page.id);
       if (match) return match;
 
-      const created = await tauriApi.createDatabase({
+      return tauriApi.createDatabase({
         workspaceId: page.workspaceId,
         pageId: page.id,
         title: page.title,
         schemaJson: JSON.stringify(getDefaultSprintSchema()),
         viewsJson: serializeViewConfig({}),
       });
-
-      const seedRows = getDefaultSprintRows();
-      for (let i = 0; i < seedRows.length; i++) {
-        await tauriApi.upsertDatabaseRow({
-          databaseId: created.id,
-          propertiesJson: JSON.stringify(seedRows[i]),
-          sortOrder: i,
-        });
-      }
-      return created;
     },
   });
 
@@ -196,75 +191,122 @@ export function DatabaseView({ page }: { page: Page }) {
     [parsedRows, openRowId]
   );
 
-  const handleUpdateCell = async (rowId: string, propId: string, value: unknown) => {
+  const creatingRowRef = useRef(false);
+  const lastRowCreateMsRef = useRef(0);
+
+  const handleUpdateRowValues = async (rowId: string, patch: Record<string, unknown>) => {
     if (!database) return;
     const row = parsedRows.find((r) => r.id === rowId);
     if (!row) return;
-    const nextValues = { ...row.values, [propId]: value };
-    await tauriApi.upsertDatabaseRow({
-      id: row.id,
-      databaseId: database.id,
-      propertiesJson: JSON.stringify(nextValues),
-      sortOrder: row.sortOrder,
-    });
-    void queryClient.invalidateQueries({ queryKey: ["database-rows", database.id] });
+    const nextValues = { ...row.values, ...patch };
+    try {
+      await tauriApi.upsertDatabaseRow({
+        id: row.id,
+        databaseId: database.id,
+        propertiesJson: JSON.stringify(nextValues),
+        sortOrder: row.sortOrder,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["database-rows", database.id] });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal memperbarui sel database",
+        description: err instanceof Error ? err.message : "Periksa penyimpanan lokal.",
+      });
+    }
+  };
+
+  const handleUpdateCell = async (rowId: string, propId: string, value: unknown) => {
+    await handleUpdateRowValues(rowId, { [propId]: value });
   };
 
   const handleAddRow = async (
     overrides: Record<string, unknown> = {},
     openModalAfter = false
   ) => {
-    if (!database) return;
-    const created = await tauriApi.upsertDatabaseRow({
-      databaseId: database.id,
-      propertiesJson: JSON.stringify({
-        done: false,
-        title: `Item Baru ${parsedRows.length + 1}`,
-        status: "Backlog",
-        priority: "Sedang",
-        dueDate: new Date().toISOString().slice(0, 10),
-        startDate: new Date().toISOString().slice(0, 10),
-        estimate: 3,
-        pic: "Rina",
-        ...overrides,
-      }),
-      sortOrder: parsedRows.length,
-    });
-    await queryClient.invalidateQueries({ queryKey: ["database-rows", database.id] });
-    if (openModalAfter && created?.id) {
-      setOpenRowId(created.id);
+    const now = Date.now();
+    if (!database || creatingRowRef.current || now - lastRowCreateMsRef.current < 350) return;
+    creatingRowRef.current = true;
+    lastRowCreateMsRef.current = now;
+    try {
+      const created = await tauriApi.upsertDatabaseRow({
+        databaseId: database.id,
+        propertiesJson: JSON.stringify({
+          done: false,
+          title: `Item Baru ${parsedRows.length + 1}`,
+          status: "Backlog",
+          priority: "Sedang",
+          dueDate: getLocalDateString(),
+          startDate: getLocalDateString(),
+          estimate: 3,
+          pic: "Rina",
+          ...overrides,
+        }),
+        sortOrder: parsedRows.length,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["database-rows", database.id] });
+      if (openModalAfter && created?.id) {
+        setOpenRowId(created.id);
+      }
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal menambah baris database",
+        description: err instanceof Error ? err.message : "Periksa penyimpanan lokal.",
+      });
+    } finally {
+      creatingRowRef.current = false;
     }
   };
 
   const handleDuplicateRow = async (row: ParsedRow) => {
     if (!database) return;
-    await tauriApi.upsertDatabaseRow({
-      databaseId: database.id,
-      propertiesJson: JSON.stringify({
-        ...row.values,
-        title: `${String(row.values.title ?? "Item")} (Salinan)`,
-      }),
-      sortOrder: parsedRows.length,
-    });
-    void queryClient.invalidateQueries({ queryKey: ["database-rows", database.id] });
-    notmeToast.success({ title: "Baris diduplikat" });
+    try {
+      await tauriApi.upsertDatabaseRow({
+        databaseId: database.id,
+        propertiesJson: JSON.stringify({
+          ...row.values,
+          title: `${String(row.values.title ?? "Item")} (Salinan)`,
+        }),
+        sortOrder: parsedRows.length,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["database-rows", database.id] });
+      notmeToast.success({ title: "Baris diduplikat" });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal menduplikat baris",
+        description: err instanceof Error ? err.message : "Coba ulangi sesaat lagi.",
+      });
+    }
   };
 
   const handleSubmitForm = async (values: Record<string, unknown>) => {
     if (!database) return;
-    await tauriApi.upsertDatabaseRow({
-      databaseId: database.id,
-      propertiesJson: JSON.stringify(values),
-      sortOrder: parsedRows.length,
-    });
-    void queryClient.invalidateQueries({ queryKey: ["database-rows", database.id] });
+    try {
+      await tauriApi.upsertDatabaseRow({
+        databaseId: database.id,
+        propertiesJson: JSON.stringify(values),
+        sortOrder: parsedRows.length,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["database-rows", database.id] });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal mengirim form",
+        description: err instanceof Error ? err.message : "Periksa penyimpanan lokal.",
+      });
+    }
   };
 
   const handleDeleteRow = async (rowId: string) => {
     if (!database) return;
-    await tauriApi.deleteDatabaseRow(rowId);
-    if (openRowId === rowId) setOpenRowId(null);
-    void queryClient.invalidateQueries({ queryKey: ["database-rows", database.id] });
+    try {
+      await tauriApi.deleteDatabaseRow(rowId);
+      if (openRowId === rowId) setOpenRowId(null);
+      void queryClient.invalidateQueries({ queryKey: ["database-rows", database.id] });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal menghapus baris",
+        description: err instanceof Error ? err.message : "Periksa penyimpanan lokal.",
+      });
+    }
   };
 
   const handleSaveProperty = async (nextProp: PropertyDef) => {
@@ -273,23 +315,37 @@ export function DatabaseView({ page }: { page: Page }) {
     const updatedSchema = exists
       ? properties.map((p) => (p.id === nextProp.id ? nextProp : p))
       : [...properties, nextProp];
-    await tauriApi.updateDatabase({
-      id: database.id,
-      schemaJson: JSON.stringify(updatedSchema),
-    });
-    void queryClient.invalidateQueries({ queryKey: ["page-database", page.workspaceId, page.id] });
-    notmeToast.success({ title: "Properti disimpan", description: nextProp.name });
+    try {
+      await tauriApi.updateDatabase({
+        id: database.id,
+        schemaJson: JSON.stringify(updatedSchema),
+      });
+      void queryClient.invalidateQueries({ queryKey: ["page-database", page.workspaceId, page.id] });
+      notmeToast.success({ title: "Properti disimpan", description: nextProp.name });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal menyimpan properti",
+        description: err instanceof Error ? err.message : "Periksa skema properti.",
+      });
+    }
   };
 
   const handleDeleteProperty = async (propId: string) => {
     if (!database || propId === "title") return;
     const updatedSchema = properties.filter((p) => p.id !== propId);
-    await tauriApi.updateDatabase({
-      id: database.id,
-      schemaJson: JSON.stringify(updatedSchema),
-    });
-    void queryClient.invalidateQueries({ queryKey: ["page-database", page.workspaceId, page.id] });
-    notmeToast.info({ title: "Properti dihapus" });
+    try {
+      await tauriApi.updateDatabase({
+        id: database.id,
+        schemaJson: JSON.stringify(updatedSchema),
+      });
+      void queryClient.invalidateQueries({ queryKey: ["page-database", page.workspaceId, page.id] });
+      notmeToast.info({ title: "Properti dihapus" });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal menghapus properti",
+        description: err instanceof Error ? err.message : "Periksa penyimpanan lokal.",
+      });
+    }
   };
 
   const toggleHideProperty = (propId: string) => {
@@ -673,19 +729,21 @@ export function DatabaseView({ page }: { page: Page }) {
                 rows={visibleRows}
                 config={viewConfig}
                 onUpdateConfig={(patch) => void handleUpdateConfig(patch)}
-                onUpdateCell={(id, propId, val) => void handleUpdateCell(id, propId, val)}
+                onUpdateRowValues={(id, patch) => void handleUpdateRowValues(id, patch)}
                 onAddRow={() => void handleAddRow({}, true)}
                 onOpenRow={(row) => setOpenRowId(row.id)}
               />
             )}
 
             {activeView === "chart" && (
-              <ChartView
-                properties={properties}
-                rows={visibleRows}
-                config={viewConfig}
-                onUpdateConfig={(patch) => void handleUpdateConfig(patch)}
-              />
+              <Suspense fallback={<NotmeSkeleton variant="card" className="h-64" />}>
+                <ChartView
+                  properties={properties}
+                  rows={visibleRows}
+                  config={viewConfig}
+                  onUpdateConfig={(patch) => void handleUpdateConfig(patch)}
+                />
+              </Suspense>
             )}
           </motion.div>
         </AnimatePresence>

@@ -1,5 +1,30 @@
 use serde::{Deserialize, Serialize};
 
+/// Three-state patch wrapper for nullable fields:
+/// omitted JSON property -> `Unchanged`, explicit `null` -> `Clear`, value -> `Set(T)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PatchField<T> {
+    #[default]
+    Unchanged,
+    Clear,
+    Set(T),
+}
+
+impl<'de, T> Deserialize<'de> for PatchField<T>
+where
+    T: Deserialize<'de>,
+{
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(match Option::<T>::deserialize(deserializer)? {
+            Some(val) => PatchField::Set(val),
+            None => PatchField::Clear,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppHealth {
@@ -35,7 +60,8 @@ pub struct CreateWorkspaceInput {
 pub struct UpdateWorkspaceInput {
     pub id: String,
     pub name: Option<String>,
-    pub icon: Option<String>,
+    #[serde(default)]
+    pub icon: PatchField<String>,
     pub accent: Option<String>,
     pub theme: Option<String>,
 }
@@ -46,6 +72,7 @@ pub struct Page {
     pub id: String,
     pub workspace_id: String,
     pub parent_id: Option<String>,
+    pub kind: String,
     pub title: String,
     pub icon: Option<String>,
     pub cover_url: Option<String>,
@@ -65,6 +92,7 @@ pub struct PageSummary {
     pub id: String,
     pub workspace_id: String,
     pub parent_id: Option<String>,
+    pub kind: String,
     pub title: String,
     pub icon: Option<String>,
     pub is_favorite: bool,
@@ -79,6 +107,7 @@ pub struct PageSummary {
 pub struct CreatePageInput {
     pub workspace_id: String,
     pub parent_id: Option<String>,
+    pub kind: Option<String>,
     pub title: String,
     pub icon: Option<String>,
     pub content_json: Option<String>,
@@ -89,9 +118,12 @@ pub struct CreatePageInput {
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePageInput {
     pub id: String,
+    pub kind: Option<String>,
     pub title: Option<String>,
-    pub icon: Option<String>,
-    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub icon: PatchField<String>,
+    #[serde(default)]
+    pub cover_url: PatchField<String>,
     pub is_favorite: Option<bool>,
     pub content_json: Option<String>,
     pub plain_text: Option<String>,

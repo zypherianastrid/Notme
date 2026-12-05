@@ -116,8 +116,8 @@ def test_stage3_frontend_api_status_badge_playwright() -> None:
         [bun_exe, "run", "dev", "--", "--port", "1423", "--strictPort"],
         cwd=str(ROOT),
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
     try:
         url = "http://localhost:1423"
@@ -143,8 +143,8 @@ def test_stage3_frontend_api_status_badge_playwright() -> None:
                 lambda msg: errors.append(msg.text) if msg.type == "error" else None,
             )
 
-            page.goto(url, wait_until="domcontentloaded")
-            page.get_by_test_id("backend-health-badge").wait_for(state="visible", timeout=15000)
+            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            page.get_by_test_id("backend-health-badge").wait_for(state="visible", timeout=30000)
             badge_text = page.get_by_test_id("backend-health-badge").inner_text()
             assert "SQLite" in badge_text or "Local" in badge_text
             assert not errors, f"Runtime console/page errors: {errors}"

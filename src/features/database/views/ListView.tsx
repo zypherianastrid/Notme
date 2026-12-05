@@ -114,7 +114,7 @@ export function ListView({
             variant="ghost"
             size="icon-sm"
             aria-label="Edit item"
-            className="opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+            className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
             onClick={() => onOpenRow(row)}
           >
             <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -123,7 +123,7 @@ export function ListView({
             variant="ghost"
             size="icon-sm"
             aria-label="Hapus baris"
-            className="opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+            className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
             onClick={() => onDeleteRow(row.id)}
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

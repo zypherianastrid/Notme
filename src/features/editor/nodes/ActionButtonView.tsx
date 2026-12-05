@@ -9,6 +9,7 @@ import {
   NotmeSelect,
   notmeToast,
 } from "@/components/ui";
+import { getLocalDateString } from "@/lib/date";
 import { tauriApi } from "@/lib/tauri-api";
 import { useWorkspaceStore } from "@/stores";
 
@@ -81,7 +82,7 @@ export function ActionButtonView({
     }
 
     if (action === "insert_date") {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getLocalDateString();
       editor
         .chain()
         .focus()
@@ -160,7 +161,7 @@ export function ActionButtonView({
             variant="ghost"
             size="icon-sm"
             aria-label="Hapus tombol"
-            className="opacity-0 transition-opacity group-hover:opacity-100"
+            className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
             onClick={() => deleteNode()}
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

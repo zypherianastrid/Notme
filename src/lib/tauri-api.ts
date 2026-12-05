@@ -1,4 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import {
+  getDefaultSprintRows,
+  getDefaultSprintSchema,
+  serializeViewConfig,
+} from "@/features/database/databaseEngine";
 
 export interface AppHealth {
   status: string;
@@ -32,6 +37,8 @@ export interface UpdateWorkspaceInput {
   theme?: string;
 }
 
+export type PageKind = "doc" | "database";
+
 export interface Page {
   id: string;
   workspaceId: string;
@@ -39,6 +46,7 @@ export interface Page {
   title: string;
   icon: string | null;
   coverUrl: string | null;
+  kind: PageKind;
   isFavorite: boolean;
   isTrashed: boolean;
   trashedAt: string | null;
@@ -55,6 +63,7 @@ export interface PageSummary {
   parentId: string | null;
   title: string;
   icon: string | null;
+  kind: PageKind;
   isFavorite: boolean;
   isTrashed: boolean;
   trashedAt: string | null;
@@ -62,11 +71,28 @@ export interface PageSummary {
   updatedAt: string;
 }
 
+export function toPageSummary(page: Page): PageSummary {
+  return {
+    id: page.id,
+    workspaceId: page.workspaceId,
+    parentId: page.parentId,
+    title: page.title,
+    icon: page.icon,
+    kind: page.kind,
+    isFavorite: page.isFavorite,
+    isTrashed: page.isTrashed,
+    trashedAt: page.trashedAt,
+    sortOrder: page.sortOrder,
+    updatedAt: page.updatedAt,
+  };
+}
+
 export interface CreatePageInput {
   workspaceId: string;
   parentId?: string | null;
   title: string;
   icon?: string | null;
+  kind?: PageKind;
   contentJson?: string;
   plainText?: string;
 }
@@ -76,6 +102,7 @@ export interface UpdatePageInput {
   title?: string;
   icon?: string | null;
   coverUrl?: string | null;
+  kind?: PageKind;
   isFavorite?: boolean;
   contentJson?: string;
   plainText?: string;
@@ -239,8 +266,27 @@ const previewWorkspaces: Workspace[] = [
 ];
 
 const previewLinks: PageLink[] = [];
-const previewDatabases: DatabaseDef[] = [];
-const previewDatabaseRows: DatabaseRow[] = [];
+const previewDatabases: DatabaseDef[] = [
+  {
+    id: "db-sprint-preview",
+    workspaceId: "ws-personal",
+    pageId: "page-sprint",
+    title: "Sprint Board",
+    schemaJson: JSON.stringify(getDefaultSprintSchema()),
+    viewsJson: serializeViewConfig({}),
+    createdAt: previewNow(),
+    updatedAt: previewNow(),
+  },
+];
+const previewDatabaseRows: DatabaseRow[] = getDefaultSprintRows().map((props, idx) => ({
+  id: `row-sprint-preview-${idx + 1}`,
+  databaseId: "db-sprint-preview",
+  pageId: null,
+  propertiesJson: JSON.stringify(props),
+  sortOrder: idx,
+  createdAt: previewNow(),
+  updatedAt: previewNow(),
+}));
 const previewTags: Tag[] = [
   { id: "tag-roadmap", workspaceId: "ws-personal", name: "Roadmap", color: "#4F46E5", createdAt: previewNow() },
   { id: "tag-riset", workspaceId: "ws-personal", name: "Riset", color: "#0F766E", createdAt: previewNow() },
@@ -278,6 +324,7 @@ const previewPages: Page[] = [
     title: "Product Roadmap Q1",
     icon: "file-text",
     coverUrl: null,
+    kind: "doc",
     isFavorite: true,
     isTrashed: false,
     trashedAt: null,
@@ -294,6 +341,7 @@ const previewPages: Page[] = [
     title: "Projects",
     icon: "folder",
     coverUrl: null,
+    kind: "doc",
     isFavorite: false,
     isTrashed: false,
     trashedAt: null,
@@ -310,6 +358,7 @@ const previewPages: Page[] = [
     title: "Notme Launch",
     icon: "file-text",
     coverUrl: null,
+    kind: "doc",
     isFavorite: false,
     isTrashed: false,
     trashedAt: null,
@@ -326,6 +375,7 @@ const previewPages: Page[] = [
     title: "Design System",
     icon: "file-text",
     coverUrl: null,
+    kind: "doc",
     isFavorite: true,
     isTrashed: false,
     trashedAt: null,
@@ -342,6 +392,7 @@ const previewPages: Page[] = [
     title: "Sprint Board",
     icon: "star",
     coverUrl: null,
+    kind: "database",
     isFavorite: true,
     isTrashed: false,
     trashedAt: null,
@@ -357,14 +408,16 @@ export const tauriApi = {
   appHealth: () =>
     callCommand<AppHealth>("app_health", undefined, () => ({
       status: "ok",
-      version: "0.1.0",
+      version: "0.2.0",
       dbEngine: "SQLite WAL (Preview)",
       fts5Enabled: true,
     })),
 
   // Workspaces
   listWorkspaces: () =>
-    callCommand<Workspace[]>("list_workspaces", undefined, () => [...previewWorkspaces]),
+    callCommand<Workspace[]>("list_workspaces", undefined, () =>
+      previewWorkspaces.map((w) => ({ ...w }))
+    ),
 
   createWorkspace: (input: CreateWorkspaceInput) =>
     callCommand<Workspace>("create_workspace", { input }, () => {
@@ -385,7 +438,7 @@ export const tauriApi = {
     callCommand<Workspace>("update_workspace", { input }, () => {
       const existing = previewWorkspaces.find((w) => w.id === input.id) ?? previewWorkspaces[0];
       Object.assign(existing, input, { updatedAt: previewNow() });
-      return existing;
+      return { ...existing };
     }),
 
   deleteWorkspace: (workspaceId: string) =>
@@ -409,7 +462,7 @@ export const tauriApi = {
     callCommand<Page>("get_page", { pageId }, () => {
       const found = previewPages.find((p) => p.id === pageId);
       if (!found) throw new Error(`Page ${pageId} not found`);
-      return found;
+      return { ...found };
     }),
 
   createPage: (input: CreatePageInput) =>
@@ -421,6 +474,7 @@ export const tauriApi = {
         title: input.title || "Untitled",
         icon: input.icon ?? null,
         coverUrl: null,
+        kind: input.kind ?? "doc",
         isFavorite: false,
         isTrashed: false,
         trashedAt: null,
@@ -431,7 +485,7 @@ export const tauriApi = {
         updatedAt: previewNow(),
       };
       previewPages.push(page);
-      return page;
+      return { ...page };
     }),
 
   updatePage: (input: UpdatePageInput) =>
@@ -439,35 +493,68 @@ export const tauriApi = {
       const found = previewPages.find((p) => p.id === input.id);
       if (!found) throw new Error(`Page ${input.id} not found`);
       Object.assign(found, input, { updatedAt: previewNow() });
-      return found;
+      return { ...found };
     }),
 
   movePage: (pageId: string, parentId: string | null, sortOrder: number) =>
     callCommand<Page>("move_page", { pageId, parentId, sortOrder }, () => {
       const found = previewPages.find((p) => p.id === pageId);
       if (!found) throw new Error(`Page ${pageId} not found`);
+      if (parentId === pageId) throw new Error("A page cannot be its own parent");
+      let cursor = parentId;
+      while (cursor) {
+        if (cursor === pageId) throw new Error("Circular page hierarchy detected");
+        cursor = previewPages.find((p) => p.id === cursor)?.parentId ?? null;
+      }
       found.parentId = parentId;
       found.sortOrder = sortOrder;
       found.updatedAt = previewNow();
-      return found;
+      return { ...found };
     }),
 
   trashPage: (pageId: string) =>
     callCommand<Page>("trash_page", { pageId }, () => {
       const found = previewPages.find((p) => p.id === pageId);
       if (!found) throw new Error(`Page ${pageId} not found`);
-      found.isTrashed = true;
-      found.trashedAt = previewNow();
-      return found;
+      const now = previewNow();
+      const stack = [pageId];
+      while (stack.length > 0) {
+        const curId = stack.pop()!;
+        for (const p of previewPages) {
+          if (p.id === curId) {
+            p.isTrashed = true;
+            p.trashedAt = now;
+          } else if (p.parentId === curId) {
+            stack.push(p.id);
+          }
+        }
+      }
+      return { ...found };
     }),
 
   restorePage: (pageId: string) =>
     callCommand<Page>("restore_page", { pageId }, () => {
       const found = previewPages.find((p) => p.id === pageId);
       if (!found) throw new Error(`Page ${pageId} not found`);
-      found.isTrashed = false;
-      found.trashedAt = null;
-      return found;
+      if (found.parentId) {
+        const parent = previewPages.find((p) => p.id === found.parentId);
+        if (!parent || parent.isTrashed) {
+          found.parentId = null;
+        }
+      }
+      const stack = [pageId];
+      while (stack.length > 0) {
+        const curId = stack.pop()!;
+        for (const p of previewPages) {
+          if (p.id === curId) {
+            p.isTrashed = false;
+            p.trashedAt = null;
+          } else if (p.parentId === curId) {
+            stack.push(p.id);
+          }
+        }
+      }
+      return { ...found };
     }),
 
   deletePagePermanently: (pageId: string) =>
@@ -545,14 +632,14 @@ export const tauriApi = {
   // Databases
   listDatabases: (workspaceId: string) =>
     callCommand<DatabaseDef[]>("list_databases", { workspaceId }, () =>
-      previewDatabases.filter((d) => d.workspaceId === workspaceId)
+      previewDatabases.filter((d) => d.workspaceId === workspaceId).map((d) => ({ ...d }))
     ),
 
   getDatabase: (databaseId: string) =>
     callCommand<DatabaseDef>("get_database", { databaseId }, () => {
       const found = previewDatabases.find((d) => d.id === databaseId);
       if (!found) throw new Error(`Database ${databaseId} not found`);
-      return found;
+      return { ...found };
     }),
 
   createDatabase: (input: CreateDatabaseInput) =>
@@ -568,7 +655,7 @@ export const tauriApi = {
         updatedAt: previewNow(),
       };
       previewDatabases.push(db);
-      return db;
+      return { ...db };
     }),
 
   updateDatabase: (input: UpdateDatabaseInput) =>
@@ -576,13 +663,14 @@ export const tauriApi = {
       const found = previewDatabases.find((d) => d.id === input.id);
       if (!found) throw new Error(`Database ${input.id} not found`);
       Object.assign(found, input, { updatedAt: previewNow() });
-      return found;
+      return { ...found };
     }),
 
   listDatabaseRows: (databaseId: string) =>
     callCommand<DatabaseRow[]>("list_database_rows", { databaseId }, () =>
       previewDatabaseRows
         .filter((r) => r.databaseId === databaseId)
+        .map((r) => ({ ...r }))
         .sort((a, b) => a.sortOrder - b.sortOrder)
     ),
 
@@ -595,7 +683,7 @@ export const tauriApi = {
           existing.pageId = input.pageId ?? existing.pageId;
           existing.sortOrder = input.sortOrder ?? existing.sortOrder;
           existing.updatedAt = previewNow();
-          return existing;
+          return { ...existing };
         }
       }
       const row: DatabaseRow = {
@@ -608,7 +696,7 @@ export const tauriApi = {
         updatedAt: previewNow(),
       };
       previewDatabaseRows.push(row);
-      return row;
+      return { ...row };
     }),
 
   deleteDatabaseRow: (rowId: string) =>
@@ -723,4 +811,90 @@ export const tauriApi = {
           score: 0,
         }))
     ),
+
+  // Key-Value Store (UI prefs, canvas, synced blocks, templates)
+  getKv: (scope: string, key: string) =>
+    callCommand<string | null>("get_kv", { scope, key }, () => {
+      try {
+        return localStorage.getItem(`notme_kv:${scope}:${key}`);
+      } catch {
+        return null;
+      }
+    }),
+
+  setKv: (scope: string, key: string, valueJson: string) =>
+    callCommand<void>("set_kv", { scope, key, valueJson }, () => {
+      try {
+        localStorage.setItem(`notme_kv:${scope}:${key}`, valueJson);
+      } catch {
+        // ignore storage quota in preview
+      }
+    }),
+
+  purgeExpiredTrash: (retentionDays = 30) =>
+    callCommand<number>("purge_expired_trash", { retentionDays }, () => 0),
+
+  purgeOrphanAssets: () =>
+    callCommand<number>("purge_orphan_assets", {}, () => 0),
+
+  getLogDir: () =>
+    callCommand<string>("get_log_dir", {}, () => "%LOCALAPPDATA%\\app.notme.workspace\\logs"),
+
+  openLogDir: () =>
+    callCommand<string>("open_log_dir", {}, () => "%LOCALAPPDATA%\\app.notme.workspace\\logs"),
+
+  // Media Assets (disimpan ke $APPDATA/assets pada runtime Tauri)
+  saveLocalAsset: async (file: File): Promise<string> => {
+    const maxBytes = 15 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      throw new Error("Ukuran berkas melebihi batas 15 MB");
+    }
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(new Error("Gagal membaca berkas lokal"));
+      reader.readAsDataURL(file);
+    });
+    if (isTauriRuntime()) {
+      const savedPath = await invoke<string>("save_local_asset", {
+        filename: file.name,
+        dataBase64: dataUrl,
+      });
+      return convertFileSrc(savedPath);
+    }
+    return dataUrl;
+  },
 };
+
+export function isSafeHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("#")) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:";
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeMediaUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("blob:") || trimmed.startsWith("asset:")) {
+    return true;
+  }
+  if (/^data:(image|video|audio)\//i.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === "http:" ||
+      parsed.protocol === "https:" ||
+      parsed.protocol === "asset:"
+    );
+  } catch {
+    return false;
+  }
+}

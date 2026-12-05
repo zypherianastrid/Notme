@@ -1,6 +1,7 @@
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
@@ -96,19 +97,36 @@ impl DbPool {
         })
     }
 
-    /// Acquires a pooled SQLite connection, blocking until one is returned.
+    /// Acquires a pooled SQLite connection with a bounded timeout (10s) to prevent infinite hangs.
     pub fn acquire(&self) -> NotmeResult<PooledConnection> {
+        self.acquire_with_timeout(Duration::from_secs(10))
+    }
+
+    pub fn acquire_with_timeout(&self, timeout: Duration) -> NotmeResult<PooledConnection> {
+        let deadline = Instant::now() + timeout;
         let mut guard = self
             .inner
             .connections
             .lock()
             .map_err(|_| NotmeError::Pool("database pool mutex poisoned".to_string()))?;
         while guard.is_empty() {
-            guard = self
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(NotmeError::Pool(
+                    "Database pool timeout: semua koneksi sedang sibuk".to_string(),
+                ));
+            }
+            let (next_guard, wait_res) = self
                 .inner
                 .available
-                .wait(guard)
+                .wait_timeout(guard, deadline - now)
                 .map_err(|_| NotmeError::Pool("database pool wait poisoned".to_string()))?;
+            guard = next_guard;
+            if guard.is_empty() && wait_res.timed_out() {
+                return Err(NotmeError::Pool(
+                    "Database pool timeout: semua koneksi sedang sibuk".to_string(),
+                ));
+            }
         }
         let conn = guard.pop().ok_or_else(|| {
             NotmeError::Pool("pool reported available connection but was empty".to_string())
@@ -117,5 +135,18 @@ impl DbPool {
             conn: Some(conn),
             inner: Arc::clone(&self.inner),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_acquire_times_out_when_exhausted() {
+        let pool = DbPool::new_in_memory().unwrap();
+        let _held = pool.acquire().unwrap();
+        let res = pool.acquire_with_timeout(Duration::from_millis(40));
+        assert!(matches!(res, Err(NotmeError::Pool(_))));
     }
 }

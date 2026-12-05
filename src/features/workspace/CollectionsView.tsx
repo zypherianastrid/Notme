@@ -1,5 +1,6 @@
 import { Eye, FileText, FolderKanban, Sparkles, Star } from "lucide-react";
 import { NotmeBadge, NotmeButton, NotmeScrollArea } from "@/components/ui";
+import { getLocalDateString, isoToLocalDateString } from "@/lib/date";
 import { useCommandStore, useWorkspaceStore, type CollectionFilter } from "@/stores";
 
 const COLLECTION_TABS: { id: CollectionFilter; label: string }[] = [
@@ -13,11 +14,13 @@ export function CollectionsView({ filter = "favorites" }: { filter?: CollectionF
   const { pages, openPageInTab, openSpecialTab } = useWorkspaceStore();
   const { setPeekPageId } = useCommandStore();
 
-  const todayPrefix = new Date().toISOString().slice(0, 10);
+  const todayPrefix = getLocalDateString();
   const filtered = pages.filter((p) => {
     if (filter === "favorites") return p.isFavorite;
-    if (filter === "today") return p.updatedAt.startsWith(todayPrefix);
-    if (filter === "journal") return /^\d{4}-\d{2}-\d{2}$/.test(p.title.trim()) || p.icon === "📅";
+    if (filter === "today") return isoToLocalDateString(p.updatedAt) === todayPrefix;
+    if (filter === "journal") {
+      return /^\d{4}-\d{2}-\d{2}$/.test(p.title.trim()) || p.icon === "calendar" || p.icon === "📅";
+    }
     return true;
   });
 
@@ -83,7 +86,7 @@ export function CollectionsView({ filter = "favorites" }: { filter?: CollectionF
                   </span>
                 </NotmeButton>
 
-                <NotmeBadge variant="neutral">{p.updatedAt.slice(0, 10)}</NotmeBadge>
+                <NotmeBadge variant="neutral">{isoToLocalDateString(p.updatedAt)}</NotmeBadge>
 
                 <NotmeButton
                   variant="secondary"

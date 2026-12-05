@@ -55,7 +55,9 @@ import {
 import { NotmeButton, notmeToast } from "@/components/ui";
 import type { DatabaseViewType } from "@/features/database/databaseEngine";
 import { cn } from "@/lib/cn";
+import { addLocalDaysString } from "@/lib/date";
 import { popoverVariants } from "@/lib/motion";
+import { duplicateTopLevelBlockTx, moveTopLevelBlockTx } from "./blockOps";
 
 export type SlashGroup =
   | "DASAR"
@@ -88,9 +90,7 @@ export interface SlashCommandItem {
 }
 
 function formatOffsetDate(offsetDays: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
-  return d.toISOString().slice(0, 10);
+  return addLocalDaysString(offsetDays);
 }
 
 function formatCurrentTime(): string {
@@ -100,17 +100,7 @@ function formatCurrentTime(): string {
 
 function moveSelectedBlock(editor: Editor, range: { from: number; to: number }, delta: -1 | 1) {
   editor.chain().focus().deleteRange(range).run();
-  const { $from } = editor.state.selection;
-  if ($from.depth < 1) return;
-  const idx = $from.index(0);
-  const json = editor.getJSON();
-  if (!json.content) return;
-  const next = idx + delta;
-  if (next < 0 || next >= json.content.length) return;
-  const updated = [...json.content];
-  const [item] = updated.splice(idx, 1);
-  updated.splice(next, 0, item);
-  editor.commands.setContent({ ...json, content: updated }, true);
+  moveTopLevelBlockTx(editor, delta);
 }
 
 export const SLASH_COMMANDS: SlashCommandItem[] = [
@@ -888,14 +878,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
     icon: <CopyPlus className="h-4 w-4" aria-hidden="true" />,
     run: (editor, range) => {
       editor.chain().focus().deleteRange(range).run();
-      const { $from } = editor.state.selection;
-      if ($from.depth < 1) return;
-      const idx = $from.index(0);
-      const json = editor.getJSON();
-      if (!json.content || !json.content[idx]) return;
-      const next = [...json.content];
-      next.splice(idx + 1, 0, JSON.parse(JSON.stringify(json.content[idx])));
-      editor.commands.setContent({ ...json, content: next }, true);
+      duplicateTopLevelBlockTx(editor);
     },
   },
   {

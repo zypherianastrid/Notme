@@ -12,13 +12,31 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .max_file_size(2_000_000)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
+                .build(),
+        )
         .setup(|app| {
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .expect("failed to resolve Notme app_data_dir");
+            let app_data_dir = app.path().app_data_dir().map_err(|err| {
+                log::error!("[Notme] Failed to resolve app_data_dir: {err}");
+                eprintln!("[Notme] Failed to resolve app_data_dir: {err}");
+                Box::new(err) as Box<dyn std::error::Error>
+            })?;
             let db_path = app_data_dir.join("notme.db");
-            let pool = db::init_database(&db_path).expect("failed to initialize Notme SQLite DB");
+            let pool = db::init_database(&db_path).map_err(|err| {
+                log::error!(
+                    "[Notme] Failed to initialize SQLite database at {}: {err}",
+                    db_path.display()
+                );
+                eprintln!(
+                    "[Notme] Failed to initialize SQLite database at {}: {err}",
+                    db_path.display()
+                );
+                Box::new(err) as Box<dyn std::error::Error>
+            })?;
+            log::info!("[Notme] SQLite WAL initialized at {}", db_path.display());
             app.manage(pool);
             Ok(())
         })
@@ -57,7 +75,17 @@ pub fn run() {
             commands::remove_page_tag,
             commands::list_page_tags,
             commands::search_workspace,
+            commands::get_kv,
+            commands::set_kv,
+            commands::purge_expired_trash,
+            commands::purge_orphan_assets,
+            commands::save_local_asset,
+            commands::get_log_dir,
+            commands::open_log_dir,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Notme tauri application");
+        .unwrap_or_else(|err| {
+            eprintln!("[Notme] Fatal runtime error while running desktop shell: {err}");
+            std::process::exit(1);
+        });
 }

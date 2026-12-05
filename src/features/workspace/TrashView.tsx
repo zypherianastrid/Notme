@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { FileText, RotateCcw, Search, Trash2 } from "lucide-react";
 import {
   NotmeButton,
   NotmeCheckbox,
   NotmeInput,
+  NotmeModal,
   NotmeScrollArea,
   notmeToast,
 } from "@/components/ui";
@@ -13,9 +15,12 @@ import { tauriApi, type PageSummary } from "@/lib/tauri-api";
 import { useWorkspaceStore } from "@/stores";
 
 export function TrashView() {
-  const { pages, trashedPages, setPages, upsertPageSummary } = useWorkspaceStore();
+  const queryClient = useQueryClient();
+  const { activeWorkspaceId, pages, trashedPages, setPages, upsertPageSummary } = useWorkspaceStore();
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -29,39 +34,86 @@ export function TrashView() {
   );
 
   const handleRestore = async (page: PageSummary) => {
-    const restored = await tauriApi.restorePage(page.id);
-    upsertPageSummary({
-      ...page,
-      isTrashed: false,
-      trashedAt: null,
-      updatedAt: restored.updatedAt,
-    });
-    setSelectedIds((prev) => {
-      const next = { ...prev };
-      delete next[page.id];
-      return next;
-    });
-    notmeToast.success({ title: "Halaman dipulihkan", description: page.title });
+    if (busy) return;
+    setBusy(true);
+    try {
+      const restored = await tauriApi.restorePage(page.id);
+      upsertPageSummary({
+        ...page,
+        isTrashed: false,
+        trashedAt: null,
+        updatedAt: restored.updatedAt,
+      });
+      setSelectedIds((prev) => {
+        const next = { ...prev };
+        delete next[page.id];
+        return next;
+      });
+      void queryClient.invalidateQueries({ queryKey: ["pages", activeWorkspaceId] });
+      notmeToast.success({ title: "Halaman dipulihkan", description: page.title });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal memulihkan halaman",
+        description: err instanceof Error ? err.message : "Periksa penyimpanan lokal.",
+      });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleBulkRestore = async () => {
-    for (const id of selectedList) {
-      const target = trashedPages.find((p) => p.id === id);
-      if (target) await handleRestore(target);
+    if (busy || selectedList.length === 0) return;
+    setBusy(true);
+    try {
+      for (const id of selectedList) {
+        const target = trashedPages.find((p) => p.id === id);
+        if (!target) continue;
+        const restored = await tauriApi.restorePage(target.id);
+        upsertPageSummary({
+          ...target,
+          isTrashed: false,
+          trashedAt: null,
+          updatedAt: restored.updatedAt,
+        });
+      }
+      setSelectedIds({});
+      void queryClient.invalidateQueries({ queryKey: ["pages", activeWorkspaceId] });
+      notmeToast.success({ title: `${selectedList.length} halaman dipulihkan` });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal memulihkan sebagian halaman",
+        description: err instanceof Error ? err.message : "Periksa penyimpanan lokal.",
+      });
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleBulkDelete = async () => {
-    for (const id of selectedList) {
-      await tauriApi.deletePagePermanently(id);
+    if (busy || selectedList.length === 0) return;
+    setBusy(true);
+    try {
+      for (const id of selectedList) {
+        await tauriApi.deletePagePermanently(id);
+      }
+      const idSet = new Set(selectedList);
+      const count = selectedList.length;
+      setPages(
+        pages,
+        trashedPages.filter((p) => !idSet.has(p.id))
+      );
+      setSelectedIds({});
+      setConfirmDeleteOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ["pages", activeWorkspaceId] });
+      notmeToast.info({ title: `${count} halaman dihapus permanen` });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal menghapus permanen",
+        description: err instanceof Error ? err.message : "Periksa penyimpanan lokal.",
+      });
+    } finally {
+      setBusy(false);
     }
-    const idSet = new Set(selectedList);
-    setPages(
-      pages,
-      trashedPages.filter((p) => !idSet.has(p.id))
-    );
-    setSelectedIds({});
-    notmeToast.info({ title: `${selectedList.length} halaman dihapus permanen` });
   };
 
   return (
@@ -150,15 +202,42 @@ export function TrashView() {
               Pulihkan
             </NotmeButton>
             <NotmeButton
+              data-testid="trash-bulk-delete-btn"
               variant="danger"
               size="sm"
               leftIcon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
-              onClick={() => void handleBulkDelete()}
+              onClick={() => setConfirmDeleteOpen(true)}
             >
               Hapus permanen
             </NotmeButton>
           </div>
         )}
+
+        <NotmeModal
+          open={confirmDeleteOpen}
+          onOpenChange={setConfirmDeleteOpen}
+          title="Hapus halaman secara permanen?"
+          description="Tindakan ini tidak dapat dibatalkan dan akan menghapus halaman terpilih beserta riwayatnya dari SQLite."
+          maxWidthClassName="max-w-[440px]"
+          footer={
+            <div className="flex justify-end gap-2">
+              <NotmeButton variant="secondary" onClick={() => setConfirmDeleteOpen(false)}>
+                Batal
+              </NotmeButton>
+              <NotmeButton
+                data-testid="trash-confirm-delete-btn"
+                variant="danger"
+                onClick={() => void handleBulkDelete()}
+              >
+                Ya, Hapus Permanen ({selectedList.length})
+              </NotmeButton>
+            </div>
+          }
+        >
+          <div data-testid="trash-confirm-delete-modal" className="text-sm text-[var(--notme-text-muted)]">
+            {selectedList.length} halaman terpilih akan dihapus selamanya dari workspace.
+          </div>
+        </NotmeModal>
       </motion.div>
     </NotmeScrollArea>
   );

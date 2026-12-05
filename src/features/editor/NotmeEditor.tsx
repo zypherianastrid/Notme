@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Placeholder from "@tiptap/extension-placeholder";
 import Table from "@tiptap/extension-table";
 import TableCell from "@tiptap/extension-table-cell";
@@ -6,7 +6,7 @@ import TableHeader from "@tiptap/extension-table-header";
 import TableRow from "@tiptap/extension-table-row";
 import TaskItem from "@tiptap/extension-task-item";
 import TaskList from "@tiptap/extension-task-list";
-import { EditorContent, useEditor, type Editor, type JSONContent } from "@tiptap/react";
+import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { ArrowDown, ArrowUp, GripVertical, Plus, Table2, Trash2 } from "lucide-react";
 import {
@@ -16,7 +16,8 @@ import {
   NotmeDropdownSeparator,
   notmeToast,
 } from "@/components/ui";
-import { tauriApi, type Page, type PageSummary, type SyncLinkTarget } from "@/lib/tauri-api";
+import { tauriApi, toPageSummary, type Page, type PageSummary, type SyncLinkTarget } from "@/lib/tauri-api";
+import { extractWikiLinksFromDoc, parseDocContentJson } from "@/lib/tiptap-links";
 import { useWorkspaceStore } from "@/stores";
 import { ActionButtonNode } from "./extensions/ActionButtonNode";
 import { BookmarkNode } from "./extensions/BookmarkNode";
@@ -24,12 +25,15 @@ import { CalloutNode } from "./extensions/CalloutNode";
 import { CodeBlockNode } from "./extensions/CodeBlockNode";
 import { ColumnsNode } from "./extensions/ColumnsNode";
 import { EmbedNode } from "./extensions/EmbedNode";
+import { FindHighlightExtension } from "./extensions/FindHighlightExtension";
 import { MathNode } from "./extensions/MathNode";
 import { MermaidNode } from "./extensions/MermaidNode";
 import { TableOfContentsNode } from "./extensions/TableOfContentsNode";
 import { TextColorMark } from "./extensions/TextColorMark";
 import { ToggleNode } from "./extensions/ToggleNode";
 import { WikiLinkNode } from "./extensions/WikiLinkNode";
+import { activeFlushHandlers } from "./flushSaves";
+import { moveTopLevelBlockTx } from "./blockOps";
 import { FloatingToolbar } from "./FloatingToolbar";
 import type { OutlineHeading } from "./PageInspectorRail";
 import {
@@ -55,28 +59,6 @@ const EMPTY_TRIGGER: TriggerState = {
   position: { top: 0, left: 0 },
 };
 
-function parseInitialContent(page: Page): JSONContent {
-  if (page.contentJson && page.contentJson !== "{}") {
-    try {
-      const parsed = JSON.parse(page.contentJson) as JSONContent;
-      if (parsed && parsed.type === "doc") {
-        return parsed;
-      }
-    } catch {
-      // Fallback to plainText below
-    }
-  }
-  return {
-    type: "doc",
-    content: [
-      {
-        type: "paragraph",
-        content: page.plainText ? [{ type: "text", text: page.plainText }] : [],
-      },
-    ],
-  };
-}
-
 function extractHeadings(editor: Editor): OutlineHeading[] {
   const result: OutlineHeading[] = [];
   editor.state.doc.descendants((node, pos) => {
@@ -97,43 +79,6 @@ function extractHeadings(editor: Editor): OutlineHeading[] {
     }
   });
   return result;
-}
-
-function extractWikiLinks(doc: JSONContent): SyncLinkTarget[] {
-  const found: SyncLinkTarget[] = [];
-  const walk = (node: JSONContent) => {
-    if (node.type === "wikiLink" && node.attrs?.pageId) {
-      found.push({
-        targetPageId: String(node.attrs.pageId),
-        sourceBlockId: null,
-        linkText: String(node.attrs.title ?? ""),
-      });
-    }
-    if (Array.isArray(node.content)) {
-      for (const child of node.content) walk(child);
-    }
-  };
-  walk(doc);
-  return found;
-}
-
-function extractTopLevelBlocks(editor: Editor) {
-  const blocks: {
-    blockType: string;
-    contentJson: string;
-    plainText: string;
-    sortOrder: number;
-  }[] = [];
-
-  editor.state.doc.forEach((child, _offset, index) => {
-    blocks.push({
-      blockType: child.type.name,
-      contentJson: JSON.stringify(child.toJSON()),
-      plainText: child.textContent,
-      sortOrder: index,
-    });
-  });
-  return blocks;
 }
 
 function detectCursorTrigger(editor: Editor): TriggerState {
@@ -180,6 +125,14 @@ interface NotmeEditorProps {
   onSlashAction?: (action: SlashActionEvent) => void;
 }
 
+interface PendingSavePayload {
+  pageId: string;
+  workspaceId: string;
+  contentJson: string;
+  plainText: string;
+  linkTargets: SyncLinkTarget[];
+}
+
 export function NotmeEditor({
   page,
   onHeadingsChange,
@@ -193,6 +146,38 @@ export function NotmeEditor({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [inTable, setInTable] = useState(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPayloadRef = useRef<PendingSavePayload | null>(null);
+  const lastSavedContentJsonRef = useRef<string>(page.contentJson);
+  const callbacksRef = useRef({ onSaveStatusChange, onSaved });
+  callbacksRef.current = { onSaveStatusChange, onSaved };
+
+  const flushPendingSave = useCallback(async () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const payload = pendingPayloadRef.current;
+    if (!payload) return;
+    pendingPayloadRef.current = null;
+
+    try {
+      await tauriApi.updatePage({
+        id: payload.pageId,
+        contentJson: payload.contentJson,
+        plainText: payload.plainText,
+      });
+      await tauriApi.syncPageLinks(payload.workspaceId, payload.pageId, payload.linkTargets);
+      lastSavedContentJsonRef.current = payload.contentJson;
+      callbacksRef.current.onSaveStatusChange("saved");
+      callbacksRef.current.onSaved?.();
+    } catch (err) {
+      callbacksRef.current.onSaveStatusChange("saved");
+      notmeToast.error({
+        title: "Gagal menyimpan otomatis",
+        description: err instanceof Error ? err.message : "Periksa izin penyimpanan lokal.",
+      });
+    }
+  }, []);
 
   const slashItems = useMemo(
     () => (trigger.kind === "slash" ? filterSlashCommands(trigger.query) : []),
@@ -247,34 +232,9 @@ export function NotmeEditor({
       title,
       icon: "file-text",
     });
-    upsertPageSummary({
-      id: created.id,
-      workspaceId: created.workspaceId,
-      parentId: created.parentId,
-      title: created.title,
-      icon: created.icon,
-      isFavorite: created.isFavorite,
-      isTrashed: created.isTrashed,
-      trashedAt: created.trashedAt,
-      sortOrder: created.sortOrder,
-      updatedAt: created.updatedAt,
-    });
-    insertWikiLink(
-      editorInstance,
-      {
-        id: created.id,
-        workspaceId: created.workspaceId,
-        parentId: created.parentId,
-        title: created.title,
-        icon: created.icon,
-        isFavorite: created.isFavorite,
-        isTrashed: created.isTrashed,
-        trashedAt: created.trashedAt,
-        sortOrder: created.sortOrder,
-        updatedAt: created.updatedAt,
-      },
-      range
-    );
+    const summary = toPageSummary(created);
+    upsertPageSummary(summary);
+    insertWikiLink(editorInstance, summary, range);
   };
 
   const editor = useEditor(
@@ -295,6 +255,7 @@ export function NotmeEditor({
         MermaidNode,
         WikiLinkNode,
         EmbedNode,
+        FindHighlightExtension,
         TaskList,
         TaskItem.configure({ nested: true }),
         Table.configure({ resizable: true }),
@@ -305,7 +266,7 @@ export function NotmeEditor({
           placeholder: "Ketik '/' untuk menyisipkan blok, atau '[[' untuk menautkan halaman...",
         }),
       ],
-      content: parseInitialContent(page),
+      content: parseDocContentJson(page.contentJson, page.plainText),
       editorProps: {
         attributes: {
           class: "notme-prosemirror focus:outline-none min-h-[360px] text-[15px] leading-[1.7]",
@@ -376,62 +337,65 @@ export function NotmeEditor({
         setSelectedIndex(0);
         onHeadingsChange(extractHeadings(ed));
 
+        const docJson = ed.getJSON();
+        pendingPayloadRef.current = {
+          pageId: page.id,
+          workspaceId: page.workspaceId,
+          contentJson: JSON.stringify(docJson),
+          plainText: ed.getText(),
+          linkTargets: extractWikiLinksFromDoc(docJson),
+        };
+
         onSaveStatusChange("saving");
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = setTimeout(async () => {
-          // [OPTIMASI-#7] Guard try/catch/finally agar kegagalan simpan tidak membuat indikator saving menggantung
-          try {
-            const docJson = ed.getJSON();
-            const contentJson = JSON.stringify(docJson);
-            const plainText = ed.getText();
-            const blocks = extractTopLevelBlocks(ed);
-            const linkTargets = extractWikiLinks(docJson);
-
-            await tauriApi.updatePage({
-              id: page.id,
-              contentJson,
-              plainText,
-            });
-            await tauriApi.replacePageBlocks(page.id, blocks);
-            await tauriApi.syncPageLinks(page.workspaceId, page.id, linkTargets);
-            onSaveStatusChange("saved");
-            onSaved?.();
-          } catch (err) {
-            onSaveStatusChange("saved");
-            notmeToast.error({
-              title: "Gagal menyimpan otomatis",
-              description: err instanceof Error ? err.message : "Periksa izin penyimpanan lokal.",
-            });
-          }
+        saveTimerRef.current = setTimeout(() => {
+          void flushPendingSave();
         }, 350);
       },
     },
     [page.id]
   );
 
+  // [TAHAP-1 F-02] Sinkronkan bila contentJson berubah dari luar (Graph/mention/restore) dan editor tidak kotor
   useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      onEditorReady?.(null);
+    if (!editor || editor.isDestroyed) return;
+    if (pendingPayloadRef.current) return;
+    if (page.contentJson === lastSavedContentJsonRef.current) return;
+    lastSavedContentJsonRef.current = page.contentJson;
+    editor.commands.setContent(parseDocContentJson(page.contentJson, page.plainText), false);
+    onHeadingsChange(extractHeadings(editor));
+  }, [editor, page.id, page.contentJson, page.plainText, onHeadingsChange]);
+
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) {
+      onEditorReady?.(editor);
+    }
+  });
+
+  // [TAHAP-1 F-01] Flush pending auto-save saat ganti halaman, unmount, atau tab/window ditutup
+  useEffect(() => {
+    activeFlushHandlers.add(flushPendingSave);
+    const handleBeforeUnload = () => {
+      void flushPendingSave();
     };
-  }, [onEditorReady]);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        void flushPendingSave();
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      activeFlushHandlers.delete(flushPendingSave);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      void flushPendingSave();
+    };
+  }, [page.id, flushPendingSave]);
 
   const moveActiveBlock = (direction: -1 | 1) => {
     if (!editor) return;
-    const { state } = editor;
-    const { $from } = state.selection;
-    if ($from.depth < 1) return;
-    const index = $from.index(0);
-    const doc = state.doc;
-    const targetIndex = index + direction;
-    if (targetIndex < 0 || targetIndex >= doc.childCount) return;
-
-    const json = editor.getJSON();
-    if (!json.content) return;
-    const nextContent = [...json.content];
-    const [moved] = nextContent.splice(index, 1);
-    nextContent.splice(targetIndex, 0, moved);
-    editor.commands.setContent({ ...json, content: nextContent }, true);
+    moveTopLevelBlockTx(editor, direction);
   };
 
   const deleteActiveBlock = () => {
@@ -509,17 +473,17 @@ export function NotmeEditor({
 
       <div className="relative">
         {/* Subtle Block Gutter Handle vertically centered on first line & flush to left gutter */}
-        <div className="absolute -left-6 top-0 flex h-[25.5px] items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+        <div className="absolute -left-6 top-0 flex h-[25.5px] items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
           <NotmeDropdown
             trigger={
-              <span
-                role="button"
-                tabIndex={0}
+              <NotmeButton
+                variant="ghost"
+                size="icon-sm"
                 aria-label="Aksi blok"
-                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[5px] text-[var(--notme-text-muted)] hover:bg-[var(--notme-border)]/50"
+                className="h-5 w-5 rounded-[5px] p-0 text-[var(--notme-text-muted)] opacity-0 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
               >
                 <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
-              </span>
+              </NotmeButton>
             }
           >
             <NotmeDropdownItem

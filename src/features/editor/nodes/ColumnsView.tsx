@@ -74,7 +74,7 @@ export function ColumnsView({ node, updateAttributes, deleteNode }: NodeViewProp
             variant="ghost"
             size="icon-sm"
             aria-label="Hapus blok kolom"
-            className="opacity-0 transition-opacity group-hover:opacity-100"
+            className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
             onClick={() => deleteNode()}
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

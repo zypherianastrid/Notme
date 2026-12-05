@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Editor } from "@tiptap/react";
 import { motion } from "framer-motion";
@@ -37,7 +37,11 @@ import {
   NotmeSkeleton,
   notmeToast,
 } from "@/components/ui";
-import type { DatabaseViewType } from "@/features/database/databaseEngine";
+import {
+  getDefaultSprintSchema,
+  serializeViewConfig,
+  type DatabaseViewType,
+} from "@/features/database/databaseEngine";
 import type { SlashActionEvent } from "@/features/editor/SlashCommandMenu";
 import { FindInPageBar } from "@/features/editor/FindInPageBar";
 import { NotmeEditor } from "@/features/editor/NotmeEditor";
@@ -45,11 +49,21 @@ import {
   PageInspectorRail,
   type OutlineHeading,
 } from "@/features/editor/PageInspectorRail";
-import { DatabaseView } from "@/features/database/DatabaseView";
-import { VersionHistoryModal } from "@/features/versions/VersionHistoryModal";
 import { PageIconPicker, PageTagPicker } from "./PageTagPicker";
+
+const DatabaseView = lazy(() =>
+  import("@/features/database/DatabaseView").then((m) => ({
+    default: m.DatabaseView,
+  }))
+);
+const VersionHistoryModal = lazy(() =>
+  import("@/features/versions/VersionHistoryModal").then((m) => ({
+    default: m.VersionHistoryModal,
+  }))
+);
 import { pageTransitionVariants } from "@/lib/motion";
-import { tauriApi, type Page, type PageSummary } from "@/lib/tauri-api";
+import { isSafeMediaUrl, tauriApi, toPageSummary, type Page, type PageSummary } from "@/lib/tauri-api";
+import { upsertWikiLinkInDocJson } from "@/lib/tiptap-links";
 import { useCommandStore, useWorkspaceStore } from "@/stores";
 
 const COVER_PRESETS = [
@@ -114,6 +128,14 @@ export function PageView({
   const [editorInstance, setEditorInstance] = useState<Editor | null>(null);
   const [restoreVersion, setRestoreVersion] = useState(0);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [localFindOpen, setLocalFindOpen] = useState(false);
+  const mutatingRef = useRef(false);
+
+  const effectiveFindOpen = paneRole === "left" && !compact ? findInPageOpen : localFindOpen;
+  const setEffectiveFindOpen = (next: boolean) => {
+    if (paneRole === "left" && !compact) setFindInPageOpen(next);
+    else setLocalFindOpen(next);
+  };
 
   useEffect(() => {
     if (paneRole !== "left" || compact) return;
@@ -143,73 +165,85 @@ export function PageView({
     if (page) setTitleDraft(page.title);
   }, [page?.id, page?.title]);
 
-  const commitTitle = async () => {
-    if (!page) return;
-    const trimmed = titleDraft.trim() || "Untitled";
-    if (trimmed === page.title) return;
-    const updated = await tauriApi.updatePage({ id: page.id, title: trimmed });
-    upsertPageSummary({
-      id: updated.id,
-      workspaceId: updated.workspaceId,
-      parentId: updated.parentId,
-      title: updated.title,
-      icon: updated.icon,
-      isFavorite: updated.isFavorite,
-      isTrashed: updated.isTrashed,
-      trashedAt: updated.trashedAt,
-      sortOrder: updated.sortOrder,
-      updatedAt: updated.updatedAt,
-    });
-    void queryClient.invalidateQueries({ queryKey: ["page", page.id] });
+  const runMutation = async (label: string, fn: () => Promise<void>) => {
+    if (mutatingRef.current) return;
+    mutatingRef.current = true;
+    try {
+      await fn();
+    } catch (err) {
+      notmeToast.error({
+        title: `Gagal ${label}`,
+        description: err instanceof Error ? err.message : "Terjadi kendala saat menyimpan perubahan.",
+      });
+    } finally {
+      mutatingRef.current = false;
+    }
   };
 
-  const syncUpdated = (updated: Page) => {
-    upsertPageSummary({
-      id: updated.id,
-      workspaceId: updated.workspaceId,
-      parentId: updated.parentId,
-      title: updated.title,
-      icon: updated.icon,
-      isFavorite: updated.isFavorite,
-      isTrashed: updated.isTrashed,
-      trashedAt: updated.trashedAt,
-      sortOrder: updated.sortOrder,
-      updatedAt: updated.updatedAt,
+  const commitTitle = () =>
+    runMutation("mengubah judul halaman", async () => {
+      if (!page) return;
+      const trimmed = titleDraft.trim() || "Untitled";
+      if (trimmed === page.title) return;
+      const updated = await tauriApi.updatePage({ id: page.id, title: trimmed });
+      syncUpdated(updated);
     });
+
+  const syncUpdated = (updated: Page) => {
+    upsertPageSummary(toPageSummary(updated));
     void queryClient.invalidateQueries({ queryKey: ["page", updated.id] });
   };
 
-  const applyCover = async (value: string | null) => {
-    if (!page) return;
-    syncUpdated(await tauriApi.updatePage({ id: page.id, coverUrl: value }));
-  };
-
-  const convertToDatabase = async (view: DatabaseViewType) => {
-    if (!page) return;
-    setPreferredDbView(page.id, view);
-    syncUpdated(await tauriApi.updatePage({ id: page.id, icon: "database" }));
-    notmeToast.success({ title: `Database (${view}) dibuat`, description: page.title });
-  };
-
-  const createSubpage = async () => {
-    if (!page) return;
-    const created = await tauriApi.createPage({
-      workspaceId: page.workspaceId,
-      parentId: page.id,
-      title: "Sub-halaman Baru",
-      icon: "file-text",
+  const applyCover = (value: string | null) =>
+    runMutation("memperbarui sampul", async () => {
+      if (!page) return;
+      syncUpdated(await tauriApi.updatePage({ id: page.id, coverUrl: value }));
     });
-    setExpanded(page.id, true);
-    syncUpdated(created);
-    editorInstance
-      ?.chain()
-      .focus()
-      .insertContent([
-        { type: "wikiLink", attrs: { pageId: created.id, title: created.title } },
-        { type: "text", text: " " },
-      ])
-      .run();
-  };
+
+  const convertToDatabase = (view: DatabaseViewType) =>
+    runMutation("membuat database", async () => {
+      if (!page) return;
+      setPreferredDbView(page.id, view);
+      const existingDbs = await tauriApi.listDatabases(page.workspaceId);
+      if (!existingDbs.some((d) => d.pageId === page.id)) {
+        await tauriApi.createDatabase({
+          workspaceId: page.workspaceId,
+          pageId: page.id,
+          title: page.title,
+          schemaJson: JSON.stringify(getDefaultSprintSchema()),
+          viewsJson: serializeViewConfig({}),
+        });
+      }
+      syncUpdated(
+        await tauriApi.updatePage({
+          id: page.id,
+          kind: "database",
+          icon: page.icon ?? "database",
+        })
+      );
+      notmeToast.success({ title: `Database (${view}) dibuat`, description: page.title });
+    });
+
+  const createSubpage = () =>
+    runMutation("membuat sub-halaman", async () => {
+      if (!page) return;
+      const created = await tauriApi.createPage({
+        workspaceId: page.workspaceId,
+        parentId: page.id,
+        title: "Sub-halaman Baru",
+        icon: "file-text",
+      });
+      setExpanded(page.id, true);
+      syncUpdated(created);
+      editorInstance
+        ?.chain()
+        .focus()
+        .insertContent([
+          { type: "wikiLink", attrs: { pageId: created.id, title: created.title } },
+          { type: "text", text: " " },
+        ])
+        .run();
+    });
 
   const handleSlashAction = (action: SlashActionEvent) => {
     if (action.type === "create-subpage") void createSubpage();
@@ -228,60 +262,57 @@ export function PageView({
       .run();
   };
 
-  const duplicatePage = async () => {
-    if (!page) return;
-    const created = await tauriApi.createPage({
-      workspaceId: page.workspaceId,
-      parentId: page.parentId ?? undefined,
-      title: `${page.title} (Salinan)`,
-      icon: page.icon ?? "file-text",
+  const duplicatePage = () =>
+    runMutation("menduplikat halaman", async () => {
+      if (!page) return;
+      const created = await tauriApi.createPage({
+        workspaceId: page.workspaceId,
+        parentId: page.parentId ?? undefined,
+        title: `${page.title} (Salinan)`,
+        icon: page.icon ?? "file-text",
+        kind: page.kind,
+      });
+      const copied = await tauriApi.updatePage({
+        id: created.id,
+        contentJson: page.contentJson,
+        plainText: page.plainText,
+      });
+      syncUpdated(copied);
+      openPageInTab(copied.id, copied.title);
     });
-    const copied = await tauriApi.updatePage({
-      id: created.id,
-      contentJson: page.contentJson,
-      plainText: page.plainText,
+
+  const trashCurrent = () =>
+    runMutation("memindahkan halaman ke Sampah", async () => {
+      if (!page) return;
+      const trashed = await tauriApi.trashPage(page.id);
+      syncUpdated(trashed);
+      void queryClient.invalidateQueries({ queryKey: ["pages"] });
+      notmeToast.success({ title: "Halaman dipindahkan ke Sampah" });
     });
-    syncUpdated(copied);
-    openPageInTab(copied.id, copied.title);
-  };
 
-  const trashCurrent = async () => {
-    if (!page) return;
-    await tauriApi.trashPage(page.id);
-    void queryClient.invalidateQueries({ queryKey: ["pages"] });
-    notmeToast.success({ title: "Halaman dipindahkan ke Sampah" });
-  };
-
-  const handleCoverFile = (files: FileList) => {
+  const handleCoverFile = async (files: FileList) => {
     const file = files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") void applyCover(reader.result);
-    };
-    reader.readAsDataURL(file);
+    try {
+      const assetUrl = await tauriApi.saveLocalAsset(file);
+      await applyCover(assetUrl);
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal memasang gambar sampul",
+        description: err instanceof Error ? err.message : "Periksa format dan ukuran gambar.",
+      });
+    }
   };
 
-  const toggleFavorite = async () => {
-    if (!page) return;
-    const updated = await tauriApi.updatePage({
-      id: page.id,
-      isFavorite: !page.isFavorite,
+  const toggleFavorite = () =>
+    runMutation("mengubah status favorit", async () => {
+      if (!page) return;
+      const updated = await tauriApi.updatePage({
+        id: page.id,
+        isFavorite: !page.isFavorite,
+      });
+      syncUpdated(updated);
     });
-    upsertPageSummary({
-      id: updated.id,
-      workspaceId: updated.workspaceId,
-      parentId: updated.parentId,
-      title: updated.title,
-      icon: updated.icon,
-      isFavorite: updated.isFavorite,
-      isTrashed: updated.isTrashed,
-      trashedAt: updated.trashedAt,
-      sortOrder: updated.sortOrder,
-      updatedAt: updated.updatedAt,
-    });
-    void queryClient.invalidateQueries({ queryKey: ["page", page.id] });
-  };
 
   const handleJumpToHeading = (pos: number) => {
     if (!editorInstance) return;
@@ -290,10 +321,40 @@ export function PageView({
 
   const handleLinkMention = async (sourcePage: PageSummary) => {
     if (!page) return;
-    await tauriApi.syncPageLinks(page.workspaceId, sourcePage.id, [
-      { targetPageId: page.id, linkText: page.title },
+    const [fullSource, wsLinks] = await Promise.all([
+      tauriApi.getPage(sourcePage.id),
+      tauriApi.listWorkspaceLinks(page.workspaceId),
     ]);
+    const existingFromSource = wsLinks
+      .filter((l) => l.sourcePageId === sourcePage.id)
+      .map((l) => ({
+        targetPageId: l.targetPageId,
+        sourceBlockId: l.sourceBlockId,
+        linkText: l.linkText,
+      }));
+    if (!existingFromSource.some((l) => l.targetPageId === page.id)) {
+      existingFromSource.push({
+        targetPageId: page.id,
+        sourceBlockId: null,
+        linkText: page.title,
+      });
+    }
+    const patched = upsertWikiLinkInDocJson(
+      fullSource.contentJson,
+      fullSource.plainText,
+      page.id,
+      page.title
+    );
+    await tauriApi.updatePage({
+      id: sourcePage.id,
+      contentJson: patched.contentJson,
+      plainText: patched.plainText,
+    });
+    await tauriApi.syncPageLinks(page.workspaceId, sourcePage.id, existingFromSource);
+    void queryClient.invalidateQueries({ queryKey: ["page", sourcePage.id] });
     void queryClient.invalidateQueries({ queryKey: ["backlinks", page.id] });
+    void queryClient.invalidateQueries({ queryKey: ["workspace-links", page.workspaceId] });
+    notmeToast.success({ title: `Tautan ditambahkan dari "${sourcePage.title}"` });
   };
 
   if (isLoading) {
@@ -318,18 +379,111 @@ export function PageView({
   }
 
   const parentPage = page.parentId ? pages.find((p) => p.id === page.parentId) : null;
-  const isDatabasePage = page.title === "Sprint Board" || page.icon === "database";
+  const isDatabasePage = page.kind === "database";
+  const safeCoverUrl =
+    page.coverUrl &&
+    (page.coverUrl.startsWith("linear-gradient(") || isSafeMediaUrl(page.coverUrl))
+      ? page.coverUrl
+      : null;
 
   if (isDatabasePage) {
     return (
-      <div data-testid={`split-pane-${paneRole}`} className="flex h-full min-w-0 flex-1 overflow-hidden">
-        <DatabaseView page={page} />
+      <div
+        data-testid={`split-pane-${paneRole}`}
+        className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--notme-bg-app)]"
+      >
+        <div
+          data-testid="database-page-header"
+          className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--notme-border)] px-6"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px] text-[var(--notme-text-muted)]">
+            <PageIconPicker
+              pageId={page.id}
+              currentIcon={page.icon}
+              onUpdated={(summary) => upsertPageSummary(summary)}
+            />
+            <NotmeInput
+              inputSize="sm"
+              containerClassName="max-w-[260px]"
+              value={titleDraft}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={() => void commitTitle()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+              aria-label="Judul halaman database"
+              className="h-7 border-transparent bg-transparent px-1.5 font-semibold text-[var(--notme-text-primary)] hover:border-[var(--notme-border)] focus-within:border-[var(--notme-accent)] focus-within:bg-[var(--notme-bg-elevated)]"
+            />
+          </div>
+          <div className="flex items-center gap-1">
+            <NotmeButton
+              variant={page.isFavorite ? "subtle" : "ghost"}
+              size="icon-sm"
+              aria-label="Favorit"
+              onClick={() => void toggleFavorite()}
+            >
+              <Star className="h-4 w-4" aria-hidden="true" />
+            </NotmeButton>
+            {paneRole === "left" && !compact && (
+              <NotmeButton
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Ekspor dan Impor"
+                onClick={() => setExportImportOpen(true)}
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+              </NotmeButton>
+            )}
+            <NotmeButton
+              data-testid="database-trash-btn"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Hapus ke Sampah"
+              onClick={() => void trashCurrent()}
+            >
+              <Trash2 className="h-4 w-4 text-[var(--notme-danger-text,#dc2626)]" aria-hidden="true" />
+            </NotmeButton>
+            {paneRole === "right" && onCloseSplit && (
+              <NotmeButton
+                data-testid="split-pane-close"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Tutup panel split"
+                onClick={onCloseSplit}
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </NotmeButton>
+            )}
+          </div>
+        </div>
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <Suspense
+            fallback={
+              <div className="flex flex-1 flex-col gap-3 p-6">
+                <NotmeSkeleton className="h-7 w-48" />
+                <NotmeSkeleton variant="card" className="h-64" />
+              </div>
+            }
+          >
+            <DatabaseView page={page} />
+          </Suspense>
+        </div>
       </div>
     );
   }
 
   return (
-    <div data-testid={`split-pane-${paneRole}`} className="flex h-full min-w-0 flex-1 overflow-hidden">
+    <div
+      data-testid={`split-pane-${paneRole}`}
+      className="flex h-full min-w-0 flex-1 overflow-hidden"
+      onKeyDownCapture={(e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
+          e.preventDefault();
+          e.stopPropagation();
+          setEffectiveFindOpen(true);
+        }
+      }}
+    >
       <NotmeScrollArea className="h-full flex-1 bg-[var(--notme-bg-app)]">
         <motion.div
           key={page.id}
@@ -353,13 +507,11 @@ export function PageView({
             fontSize: `${Math.round(editorFontSize * (editorScale / 100))}px`,
           }}
         >
-          {paneRole === "left" && !compact && (
-            <FindInPageBar
-              open={findInPageOpen}
-              onClose={() => setFindInPageOpen(false)}
-              editor={editorInstance}
-            />
-          )}
+          <FindInPageBar
+            open={effectiveFindOpen}
+            onClose={() => setEffectiveFindOpen(false)}
+            editor={editorInstance}
+          />
           {/* Breadcrumb & Actions */}
           <div className="mb-2 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[13px] text-[var(--notme-text-muted)]">
@@ -410,18 +562,18 @@ export function PageView({
                 <Star className="h-4 w-4" aria-hidden="true" />
               </NotmeButton>
 
+              <NotmeButton
+                data-testid="page-find-btn"
+                variant={effectiveFindOpen ? "subtle" : "ghost"}
+                size="icon-sm"
+                aria-label="Cari di halaman"
+                onClick={() => setEffectiveFindOpen(!effectiveFindOpen)}
+              >
+                <Search className="h-4 w-4" aria-hidden="true" />
+              </NotmeButton>
+
               {paneRole === "left" && !compact && (
                 <>
-                  <NotmeButton
-                    data-testid="page-find-btn"
-                    variant={findInPageOpen ? "subtle" : "ghost"}
-                    size="icon-sm"
-                    aria-label="Cari di halaman"
-                    onClick={() => setFindInPageOpen(!findInPageOpen)}
-                  >
-                    <Search className="h-4 w-4" aria-hidden="true" />
-                  </NotmeButton>
-
                   <NotmeButton
                     data-testid="page-versions-btn"
                     variant="ghost"
@@ -545,14 +697,14 @@ export function PageView({
             </div>
           </div>
 
-          {page.coverUrl && (
+          {safeCoverUrl && (
             <div
               data-testid="page-cover"
               className="mb-4 h-[140px] w-full rounded-[12px] border border-[var(--notme-border)] bg-cover bg-center"
               style={
-                page.coverUrl.startsWith("linear-gradient")
-                  ? { backgroundImage: page.coverUrl }
-                  : { backgroundImage: `url(${page.coverUrl})` }
+                safeCoverUrl.startsWith("linear-gradient(")
+                  ? { backgroundImage: safeCoverUrl }
+                  : { backgroundImage: `url(${JSON.stringify(safeCoverUrl)})` }
               }
             />
           )}
@@ -585,7 +737,7 @@ export function PageView({
                   </NotmeDropdownItem>
                 )}
               </NotmeDropdown>
-              <NotmeFilePicker accept="image/*" onFilesSelected={handleCoverFile}>
+              <NotmeFilePicker accept="image/*" onFilesSelected={(f) => void handleCoverFile(f)}>
                 {(openPicker) => (
                   <NotmeButton
                     variant="ghost"
@@ -701,6 +853,7 @@ export function PageView({
         <>
           {inspectorOpen && (
             <PageInspectorRail
+              pageId={page.id}
               pageTitle={page.title}
               plainText={page.plainText}
               updatedAt={page.updatedAt}
@@ -709,29 +862,23 @@ export function PageView({
               allPages={pages}
               onJumpToHeading={handleJumpToHeading}
               onLinkUnlinkedMention={(src) => void handleLinkMention(src)}
+              onClose={() => setInspectorOpen(false)}
             />
           )}
-          <VersionHistoryModal
-            open={versionHistoryOpen}
-            onOpenChange={setVersionHistoryOpen}
-            page={page}
-            onRestored={(restored) => {
-              setTitleDraft(restored.title);
-              upsertPageSummary({
-                id: restored.id,
-                workspaceId: restored.workspaceId,
-                parentId: restored.parentId,
-                title: restored.title,
-                icon: restored.icon,
-                isFavorite: restored.isFavorite,
-                isTrashed: restored.isTrashed,
-                trashedAt: restored.trashedAt,
-                sortOrder: restored.sortOrder,
-                updatedAt: restored.updatedAt,
-              });
-              setRestoreVersion((v) => v + 1);
-            }}
-          />
+          {versionHistoryOpen && (
+            <Suspense fallback={null}>
+              <VersionHistoryModal
+                open={versionHistoryOpen}
+                onOpenChange={setVersionHistoryOpen}
+                page={page}
+                onRestored={(restored) => {
+                  setTitleDraft(restored.title);
+                  upsertPageSummary(toPageSummary(restored));
+                  setRestoreVersion((v) => v + 1);
+                }}
+              />
+            </Suspense>
+          )}
         </>
       )}
     </div>

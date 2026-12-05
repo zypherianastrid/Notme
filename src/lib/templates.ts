@@ -1,4 +1,5 @@
 import type { JSONContent } from "@tiptap/react";
+import { tauriApi } from "./tauri-api";
 
 export interface NotmeTemplate {
   id: string;
@@ -119,6 +120,20 @@ export function loadAllTemplates(): NotmeTemplate[] {
   }
 }
 
+export async function loadAllTemplatesFromKv(): Promise<NotmeTemplate[]> {
+  try {
+    const raw = await tauriApi.getKv("global", "custom_templates");
+    if (raw) {
+      localStorage.setItem(CUSTOM_TEMPLATES_KEY, raw);
+      const custom = JSON.parse(raw) as NotmeTemplate[];
+      if (Array.isArray(custom)) return [...custom, ...BUILTIN_TEMPLATES];
+    }
+  } catch {
+    // fallback to localStorage
+  }
+  return loadAllTemplates();
+}
+
 export function saveCustomTemplate(template: Omit<NotmeTemplate, "id" | "isCustom">): NotmeTemplate {
   const created: NotmeTemplate = {
     ...template,
@@ -129,7 +144,9 @@ export function saveCustomTemplate(template: Omit<NotmeTemplate, "id" | "isCusto
     const raw = localStorage.getItem(CUSTOM_TEMPLATES_KEY);
     const existing = raw ? (JSON.parse(raw) as NotmeTemplate[]) : [];
     const next = [created, ...(Array.isArray(existing) ? existing : [])].slice(0, 50);
-    localStorage.setItem(CUSTOM_TEMPLATES_KEY, JSON.stringify(next));
+    const serialized = JSON.stringify(next);
+    localStorage.setItem(CUSTOM_TEMPLATES_KEY, serialized);
+    void tauriApi.setKv("global", "custom_templates", serialized);
   } catch {
     // ignore storage quota failure silently
   }

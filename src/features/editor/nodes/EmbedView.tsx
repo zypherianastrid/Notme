@@ -15,14 +15,18 @@ import {
   Trash2,
 } from "lucide-react";
 import { NotmeBadge, NotmeButton, NotmeFilePicker, NotmeInput, NotmeTextarea, notmeToast } from "@/components/ui";
+import { isSafeMediaUrl, tauriApi } from "@/lib/tauri-api";
+import { useWorkspaceStore } from "@/stores";
 
 const SYNCED_STORE_KEY = "notme_synced_blocks_v1";
 const SYNCED_EVENT = "notme:synced-block-updated";
-const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 
-function readSyncedMap(): Record<string, string> {
+function readSyncedMap(workspaceId: string): Record<string, string> {
   try {
-    const raw = localStorage.getItem(SYNCED_STORE_KEY);
+    const raw =
+      localStorage.getItem(`${SYNCED_STORE_KEY}:${workspaceId}`) ??
+      localStorage.getItem(SYNCED_STORE_KEY);
     if (raw) return JSON.parse(raw) as Record<string, string>;
   } catch {
     // ignore storage parse error
@@ -30,20 +34,26 @@ function readSyncedMap(): Record<string, string> {
   return {};
 }
 
-function writeSyncedValue(syncKey: string, text: string) {
+function writeSyncedValue(workspaceId: string, syncKey: string, text: string) {
   try {
-    const map = readSyncedMap();
+    const map = readSyncedMap(workspaceId);
     map[syncKey] = text;
-    localStorage.setItem(SYNCED_STORE_KEY, JSON.stringify(map));
-    window.dispatchEvent(new CustomEvent(SYNCED_EVENT, { detail: { syncKey, text } }));
+    const serialized = JSON.stringify(map);
+    localStorage.setItem(`${SYNCED_STORE_KEY}:${workspaceId}`, serialized);
+    void tauriApi.setKv(workspaceId, "synced_blocks", serialized);
+    window.dispatchEvent(
+      new CustomEvent(SYNCED_EVENT, { detail: { workspaceId, syncKey, text } })
+    );
   } catch {
     // ignore storage quota errors
   }
 }
 
 export function EmbedView({ node, updateAttributes, deleteNode }: NodeViewProps) {
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId) ?? "global";
   const mode = String(node.attrs.mode ?? "attachment");
-  const url = String(node.attrs.url ?? "");
+  const rawUrl = String(node.attrs.url ?? "");
+  const url = isSafeMediaUrl(rawUrl) ? rawUrl : "";
   const label = String(node.attrs.label ?? "Synced Block");
   const syncKey = String(node.attrs.syncKey ?? "sync-utama");
   const caption = String(node.attrs.caption ?? "");
@@ -51,19 +61,38 @@ export function EmbedView({ node, updateAttributes, deleteNode }: NodeViewProps)
 
   const [syncedText, setSyncedText] = useState(() => {
     if (mode !== "synced") return label;
-    return readSyncedMap()[syncKey] ?? label;
+    return readSyncedMap(activeWorkspaceId)[syncKey] ?? label;
   });
 
   useEffect(() => {
     if (mode !== "synced") return;
-    const latest = readSyncedMap()[syncKey];
+    let active = true;
+    void tauriApi.getKv(activeWorkspaceId, "synced_blocks").then((raw) => {
+      if (!active || !raw) return;
+      try {
+        const remote = JSON.parse(raw) as Record<string, string>;
+        const local = readSyncedMap(activeWorkspaceId);
+        const merged = { ...local, ...remote };
+        localStorage.setItem(`${SYNCED_STORE_KEY}:${activeWorkspaceId}`, JSON.stringify(merged));
+        const val = merged[syncKey];
+        if (val !== undefined && val !== syncedText) {
+          setSyncedText(val);
+          if (val !== label) updateAttributes({ label: val });
+        }
+      } catch {
+        // ignore invalid kv json
+      }
+    });
+    const latest = readSyncedMap(activeWorkspaceId)[syncKey];
     if (latest !== undefined && latest !== syncedText) {
       setSyncedText(latest);
       if (latest !== label) updateAttributes({ label: latest });
     }
     const handler = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ syncKey: string; text: string }>).detail;
-      if (detail?.syncKey === syncKey) {
+      const detail = (
+        ev as CustomEvent<{ workspaceId?: string; syncKey: string; text: string }>
+      ).detail;
+      if (detail?.syncKey === syncKey && (!detail.workspaceId || detail.workspaceId === activeWorkspaceId)) {
         setSyncedText(detail.text);
         if (detail.text !== node.attrs.label) {
           updateAttributes({ label: detail.text });
@@ -71,42 +100,47 @@ export function EmbedView({ node, updateAttributes, deleteNode }: NodeViewProps)
       }
     };
     window.addEventListener(SYNCED_EVENT, handler);
-    return () => window.removeEventListener(SYNCED_EVENT, handler);
-  }, [mode, syncKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      active = false;
+      window.removeEventListener(SYNCED_EVENT, handler);
+    };
+  }, [mode, syncKey, activeWorkspaceId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSyncedChange = (nextText: string) => {
     setSyncedText(nextText);
     updateAttributes({ label: nextText });
-    writeSyncedValue(syncKey, nextText);
+    writeSyncedValue(activeWorkspaceId, syncKey, nextText);
   };
 
-  const handleLocalFiles = (files: FileList) => {
+  const handleLocalFiles = async (files: FileList) => {
     const file = files[0];
     if (!file) return;
     if (file.size > MAX_ATTACHMENT_BYTES) {
       notmeToast.error({
-        title: "Ukuran berkas melebihi 8 MB",
-        description: "Pilih berkas lokal maksimal 8 MB untuk penyimpanan luring.",
+        title: "Ukuran berkas melebihi 15 MB",
+        description: "Pilih berkas lokal maksimal 15 MB untuk penyimpanan luring.",
       });
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        const kb = Math.max(1, Math.round(file.size / 1024));
-        updateAttributes({
-          url: reader.result,
-          label: file.name,
-          caption: `${kb} KB`,
-        });
-        notmeToast.success({ title: `Berkas "${file.name}" siap luring` });
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const assetUrl = await tauriApi.saveLocalAsset(file);
+      const kb = Math.max(1, Math.round(file.size / 1024));
+      updateAttributes({
+        url: assetUrl,
+        label: file.name,
+        caption: `${kb} KB`,
+      });
+      notmeToast.success({ title: `Berkas "${file.name}" siap luring` });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal menyimpan berkas lokal",
+        description: err instanceof Error ? err.message : "Periksa format dan ukuran berkas.",
+      });
+    }
   };
 
   const downloadLocalFile = () => {
-    if (!url || (!url.startsWith("data:") && !url.startsWith("blob:"))) {
+    if (!url) {
       notmeToast.info({ title: "Pilih berkas terlebih dahulu untuk mengunduh" });
       return;
     }
@@ -231,7 +265,7 @@ export function EmbedView({ node, updateAttributes, deleteNode }: NodeViewProps)
             variant="ghost"
             size="icon-sm"
             aria-label="Hapus blok"
-            className="opacity-0 transition-opacity group-hover:opacity-100"
+            className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
             onClick={() => deleteNode()}
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -250,7 +284,7 @@ export function EmbedView({ node, updateAttributes, deleteNode }: NodeViewProps)
               onChange={(e) => {
                 const nextKey = e.target.value.trim() || "sync-utama";
                 updateAttributes({ syncKey: nextKey });
-                const stored = readSyncedMap()[nextKey];
+                const stored = readSyncedMap(activeWorkspaceId)[nextKey];
                 if (stored !== undefined) setSyncedText(stored);
               }}
               className="h-7 max-w-[180px] font-mono text-xs"

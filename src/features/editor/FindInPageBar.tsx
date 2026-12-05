@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Editor } from "@tiptap/react";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { NotmeBadge, NotmeButton, NotmeInput } from "@/components/ui";
+import { findHighlightPluginKey } from "./extensions/FindHighlightExtension";
 
 interface FindInPageBarProps {
   open: boolean;
@@ -12,8 +13,19 @@ interface FindInPageBarProps {
 export function FindInPageBar({ open, onClose, editor }: FindInPageBarProps) {
   const [query, setQuery] = useState("");
   const [matchIndex, setMatchIndex] = useState(0);
+  const [docRev, setDocRev] = useState(0);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const onDocUpdate = () => setDocRev((v) => v + 1);
+    editor.on("update", onDocUpdate);
+    return () => {
+      editor.off("update", onDocUpdate);
+    };
+  }, [editor]);
 
   const matches = useMemo(() => {
+    void docRev;
     if (!open || !editor || !query.trim()) return [];
     const needle = query.trim().toLowerCase();
     const positions: { from: number; to: number }[] = [];
@@ -27,18 +39,26 @@ export function FindInPageBar({ open, onClose, editor }: FindInPageBarProps) {
       }
     });
     return positions;
-  }, [open, editor, query]);
+  }, [open, editor, query, docRev]);
 
   useEffect(() => {
     setMatchIndex(0);
   }, [query, open]);
 
   useEffect(() => {
-    if (!open || !editor || matches.length === 0) return;
-    const clamped = ((matchIndex % matches.length) + matches.length) % matches.length;
-    const hit = matches[clamped];
-    editor.chain().setTextSelection(hit).scrollIntoView().run();
-  }, [open, editor, matches, matchIndex]);
+    if (!editor || editor.isDestroyed) return;
+    const clamped =
+      matches.length > 0 ? ((matchIndex % matches.length) + matches.length) % matches.length : 0;
+    const tr = editor.state.tr.setMeta(findHighlightPluginKey, {
+      query: open ? query : "",
+      activeIndex: clamped,
+    });
+    editor.view.dispatch(tr);
+    if (open && matches.length > 0) {
+      const hit = matches[clamped];
+      editor.chain().setTextSelection(hit).scrollIntoView().run();
+    }
+  }, [open, editor, query, matches, matchIndex]);
 
   if (!open) return null;
 
@@ -50,6 +70,7 @@ export function FindInPageBar({ open, onClose, editor }: FindInPageBarProps) {
   return (
     <div
       data-testid="find-in-page-bar"
+      data-editor-ready={editor && !editor.isDestroyed ? "yes" : "no"}
       className="sticky top-3 z-30 ml-auto mb-3 flex w-fit items-center gap-1.5 rounded-[12px] border border-[var(--notme-border-strong)] bg-[var(--notme-bg-elevated)] px-2.5 py-1.5 shadow-[var(--notme-shadow-md)]"
     >
       <NotmeInput

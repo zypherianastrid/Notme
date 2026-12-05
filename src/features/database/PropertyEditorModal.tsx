@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  ArrowLeftRight,
   Calendar,
   CheckSquare,
   ChevronDownCircle,
@@ -9,7 +8,6 @@ import {
   Link2,
   List,
   Plus,
-  Sigma,
   Star,
   Tag,
   Trash2,
@@ -42,8 +40,6 @@ const PROPERTY_TYPES: { type: PropertyType; label: string; icon: ReactNode }[] =
   { type: "url", label: "URL", icon: <Link2 className="h-4 w-4" aria-hidden="true" /> },
   { type: "tag", label: "Tag", icon: <Tag className="h-4 w-4" aria-hidden="true" /> },
   { type: "scale", label: "Skala 1–5", icon: <Star className="h-4 w-4" aria-hidden="true" /> },
-  { type: "relation", label: "Relation", icon: <ArrowLeftRight className="h-4 w-4" aria-hidden="true" /> },
-  { type: "rollup", label: "Rollup", icon: <Sigma className="h-4 w-4" aria-hidden="true" /> },
   {
     type: "formula",
     label: "Formula",

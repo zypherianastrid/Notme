@@ -9,47 +9,13 @@ import {
   notmeToast,
 } from "@/components/ui";
 import { tauriApi, type Page, type Snapshot } from "@/lib/tauri-api";
+import { buildLineDiff } from "./diff";
 
 interface VersionHistoryModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   page: Page | null;
   onRestored: (restoredPage: Page) => void;
-}
-
-interface DiffLine {
-  kind: "removed" | "added" | "same";
-  text: string;
-}
-
-function buildLineDiff(snapshotText: string, currentText: string): DiffLine[] {
-  const oldLines = snapshotText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const newLines = currentText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  const oldSet = new Set(oldLines);
-  const newSet = new Set(newLines);
-  const diff: DiffLine[] = [];
-
-  for (const line of oldLines) {
-    if (!newSet.has(line)) {
-      diff.push({ kind: "removed", text: line });
-    } else {
-      diff.push({ kind: "same", text: line });
-    }
-  }
-  for (const line of newLines) {
-    if (!oldSet.has(line)) {
-      diff.push({ kind: "added", text: line });
-    }
-  }
-
-  return diff;
 }
 
 function formatSnapshotTime(iso: string): string {

@@ -28,6 +28,7 @@ export function PageIconPicker({
       parentId: updated.parentId,
       title: updated.title,
       icon: updated.icon,
+      kind: updated.kind,
       isFavorite: updated.isFavorite,
       isTrashed: updated.isTrashed,
       trashedAt: updated.trashedAt,

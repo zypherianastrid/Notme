@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { CopyPlus, Star, Trash2, X } from "lucide-react";
 import {
   NotmeBadge,
@@ -28,6 +29,103 @@ interface DatabaseRowModalProps {
   onUpdateCell: (rowId: string, propId: string, value: unknown) => void;
   onDuplicateRow: (row: ParsedRow) => void;
   onDeleteRow: (rowId: string) => void;
+}
+
+function DebouncedModalField({
+  rowId,
+  propId,
+  value,
+  type = "text",
+  placeholder,
+  containerClassName,
+  className,
+  testId,
+  multiline = false,
+  label,
+  onCommit,
+}: {
+  rowId: string;
+  propId: string;
+  value: unknown;
+  type?: "text" | "number" | "date";
+  placeholder?: string;
+  containerClassName?: string;
+  className?: string;
+  testId?: string;
+  multiline?: boolean;
+  label?: string;
+  onCommit: (rowId: string, propId: string, val: unknown) => void;
+}) {
+  const external = String(value ?? "");
+  const [draft, setDraft] = useState(external);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestRef = useRef({ rowId, propId, type, draft, external, onCommit });
+  latestRef.current = { rowId, propId, type, draft, external, onCommit };
+
+  useEffect(() => {
+    setDraft(external);
+  }, [rowId, propId, external]);
+
+  const flush = (valStr: string) => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const { rowId: rId, propId: pId, type: t, external: ext, onCommit: cb } = latestRef.current;
+    if (valStr !== ext) cb(rId, pId, t === "number" ? Number(valStr) : valStr);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+        const { rowId: rId, propId: pId, type: t, draft: d, external: ext, onCommit: cb } = latestRef.current;
+        if (d !== ext) cb(rId, pId, t === "number" ? Number(d) : d);
+      }
+    };
+  }, []);
+
+  if (multiline) {
+    return (
+      <NotmeTextarea
+        label={label}
+        rows={3}
+        value={draft}
+        onChange={(e) => {
+          const next = e.target.value;
+          setDraft(next);
+          if (timerRef.current) clearTimeout(timerRef.current);
+          timerRef.current = setTimeout(() => flush(next), 250);
+        }}
+        onBlur={() => flush(draft)}
+        placeholder={placeholder}
+      />
+    );
+  }
+
+  return (
+    <NotmeInput
+      data-testid={testId}
+      inputSize="sm"
+      type={type}
+      containerClassName={containerClassName}
+      value={draft}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        if (type === "date") {
+          onCommit(rowId, propId, next);
+          return;
+        }
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => flush(next), 250);
+      }}
+      onBlur={() => flush(draft)}
+      placeholder={placeholder}
+      className={className}
+    />
+  );
 }
 
 export function DatabaseRowModal({
@@ -62,11 +160,13 @@ export function DatabaseRowModal({
         <div className="flex flex-col gap-4 p-6">
           <div className="flex items-start justify-between gap-3">
             {titleProp && (
-              <NotmeInput
-                data-testid="db-row-modal-title"
-                containerClassName="min-w-0 flex-1"
+              <DebouncedModalField
+                testId="db-row-modal-title"
+                rowId={row.id}
+                propId={titleProp.id}
                 value={titleVal}
-                onChange={(e) => onUpdateCell(row.id, titleProp.id, e.target.value)}
+                containerClassName="min-w-0 flex-1"
+                onCommit={onUpdateCell}
                 placeholder="Judul item..."
                 className="h-auto w-full border-transparent bg-transparent px-0 py-0.5 text-2xl font-bold focus-within:border-[var(--notme-border)] focus-within:bg-[var(--notme-bg-subtle)] focus-within:px-2"
               />
@@ -155,17 +255,12 @@ export function DatabaseRowModal({
                         })}
                       </div>
                     ) : (
-                      <NotmeInput
-                        inputSize="sm"
+                      <DebouncedModalField
+                        rowId={row.id}
+                        propId={prop.id}
                         type={prop.type === "number" ? "number" : prop.type === "date" ? "date" : "text"}
-                        value={String(val ?? "")}
-                        onChange={(e) =>
-                          onUpdateCell(
-                            row.id,
-                            prop.id,
-                            prop.type === "number" ? Number(e.target.value) : e.target.value
-                          )
-                        }
+                        value={val}
+                        onCommit={onUpdateCell}
                       />
                     )}
                   </div>
@@ -191,11 +286,13 @@ export function DatabaseRowModal({
             </div>
           </div>
 
-          <NotmeTextarea
+          <DebouncedModalField
+            multiline
             label="CATATAN ITEM"
-            rows={3}
-            value={String(row.values._notes ?? "")}
-            onChange={(e) => onUpdateCell(row.id, "_notes", e.target.value)}
+            rowId={row.id}
+            propId="_notes"
+            value={row.values._notes ?? ""}
+            onCommit={onUpdateCell}
             placeholder="Tambahkan detail, catatan rapat, atau konteks tugas..."
           />
 

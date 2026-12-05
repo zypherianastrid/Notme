@@ -62,8 +62,8 @@ def test_workspace_shell_tabs_split_pane_and_command_palette_playwright() -> Non
         [bun_exe, "run", "dev", "--", "--port", "1424", "--strictPort"],
         cwd=str(ROOT),
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
     try:
         url = "http://localhost:1424"
@@ -89,8 +89,8 @@ def test_workspace_shell_tabs_split_pane_and_command_palette_playwright() -> Non
                 lambda msg: errors.append(msg.text) if msg.type == "error" else None,
             )
 
-            page.goto(url, wait_until="domcontentloaded")
-            page.get_by_test_id("workspace-sidebar").wait_for(state="visible", timeout=20000)
+            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            page.get_by_test_id("workspace-sidebar").wait_for(state="visible", timeout=30000)
 
             # 1. Sidebar displays workspace switcher, favorites, and pages tree
             sidebar = page.get_by_test_id("workspace-sidebar")

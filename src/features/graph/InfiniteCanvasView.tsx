@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import {
   addEdge,
   Background,
@@ -36,7 +36,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { NotmeBadge, NotmeButton, NotmeInput, NotmeTextarea, notmeToast } from "@/components/ui";
-import { tauriApi } from "@/lib/tauri-api";
+import { tauriApi, toPageSummary } from "@/lib/tauri-api";
 import { useWorkspaceStore } from "@/stores";
 
 type NoteTone = "white" | "accent" | "warm";
@@ -442,18 +442,7 @@ function InfiniteCanvasInner() {
           content: [{ type: "paragraph", content: body ? [{ type: "text", text: body }] : [] }],
         }),
       });
-      upsertPageSummary({
-        id: created.id,
-        workspaceId: created.workspaceId,
-        parentId: created.parentId,
-        title: created.title,
-        icon: created.icon,
-        isFavorite: created.isFavorite,
-        isTrashed: created.isTrashed,
-        trashedAt: created.trashedAt,
-        sortOrder: created.sortOrder,
-        updatedAt: created.updatedAt,
-      });
+      upsertPageSummary(toPageSummary(created));
       openPageInTab(created.id, created.title, true);
       notmeToast.success({ title: `"${created.title}" dijadikan halaman` });
     },
@@ -496,14 +485,19 @@ function InfiniteCanvasInner() {
     [handleGroupRename, handleGroupResize, handleNodeTextChange, handleShapeToggle, handleToneChange, promoteCardToPage]
   );
 
-  // Hydrate persisted canvas (or legacy v1 cache cleanly)
+  const canvasHydratedRef = useRef(false);
+
+  // Hydrate persisted canvas from SQLite kv_store (and localStorage mirror) per workspace
   useEffect(() => {
-    try {
-      const saved =
-        localStorage.getItem(CANVAS_STORAGE_KEY) ??
-        localStorage.getItem("notme_edgeless_canvas_v1");
-      if (saved) {
-        const parsed = JSON.parse(saved) as {
+    let active = true;
+    canvasHydratedRef.current = false;
+    const scope = activeWorkspaceId ?? "global";
+    const storageKey = `${CANVAS_STORAGE_KEY}:${scope}`;
+
+    const applySerialized = (raw: string | null): boolean => {
+      if (!raw) return false;
+      try {
+        const parsed = JSON.parse(raw) as {
           nodes?: Node[];
           edges?: Edge[];
           strokes?: InkStroke[];
@@ -512,39 +506,71 @@ function InfiniteCanvasInner() {
           setNodes(attachHandlers(parsed.nodes));
           if (Array.isArray(parsed.edges)) setEdges(parsed.edges);
           if (Array.isArray(parsed.strokes)) setStrokes(parsed.strokes);
-          return;
+          return true;
+        }
+      } catch {
+        // ignore corrupted cache
+      }
+      return false;
+    };
+
+    const localSaved =
+      localStorage.getItem(storageKey) ??
+      localStorage.getItem(CANVAS_STORAGE_KEY) ??
+      localStorage.getItem("notme_edgeless_canvas_v1");
+
+    const loadedLocal = applySerialized(localSaved);
+    if (!loadedLocal) {
+      setNodes(createDefaultNodes(handleNodeTextChange, handleToneChange, promoteCardToPage));
+      setEdges(DEFAULT_EDGES);
+      setStrokes([]);
+    }
+
+    void tauriApi.getKv(scope, "canvas_state").then((remoteRaw) => {
+      if (!active) return;
+      if (remoteRaw && applySerialized(remoteRaw)) {
+        try {
+          localStorage.setItem(storageKey, remoteRaw);
+        } catch {
+          // ignore
         }
       }
-    } catch {
-      // ignore corrupted cache
-    }
-    setNodes(createDefaultNodes(handleNodeTextChange, handleToneChange, promoteCardToPage));
-  }, [attachHandlers, handleNodeTextChange, handleToneChange, promoteCardToPage, setEdges, setNodes]);
+      canvasHydratedRef.current = true;
+    });
 
-  // Persist nodes, edges, and flow-space strokes
+    return () => {
+      active = false;
+    };
+  }, [activeWorkspaceId, attachHandlers, handleNodeTextChange, handleToneChange, promoteCardToPage, setEdges, setNodes]);
+
+  // Persist nodes, edges, and flow-space strokes per workspace
   useEffect(() => {
-    if (nodes.length === 0) return;
-    try {
-      const cleanNodes = nodes.map(({ data, ...rest }) => {
-        const {
-          onChange: _c,
-          onToneChange: _t,
-          onPromoteToPage: _p,
-          onRename: _r,
-          onResize: _rs,
-          onToggleShape: _ts,
-          ...plainData
-        } = data as Record<string, unknown>;
-        return { ...rest, data: plainData };
-      });
-      localStorage.setItem(
-        CANVAS_STORAGE_KEY,
-        JSON.stringify({ nodes: cleanNodes, edges, strokes })
-      );
-    } catch {
-      // ignore quota exceeded
-    }
-  }, [nodes, edges, strokes]);
+    if (nodes.length === 0 || !canvasHydratedRef.current) return;
+    const scope = activeWorkspaceId ?? "global";
+    const storageKey = `${CANVAS_STORAGE_KEY}:${scope}`;
+    const timer = setTimeout(() => {
+      try {
+        const cleanNodes = nodes.map(({ data, ...rest }) => {
+          const {
+            onChange: _c,
+            onToneChange: _t,
+            onPromoteToPage: _p,
+            onRename: _r,
+            onResize: _rs,
+            onToggleShape: _ts,
+            ...plainData
+          } = data as Record<string, unknown>;
+          return { ...rest, data: plainData };
+        });
+        const serialized = JSON.stringify({ nodes: cleanNodes, edges, strokes });
+        localStorage.setItem(storageKey, serialized);
+        void tauriApi.setKv(scope, "canvas_state", serialized);
+      } catch {
+        // ignore quota exceeded
+      }
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [activeWorkspaceId, nodes, edges, strokes]);
 
   const onConnect = useCallback(
     (params: Connection) =>

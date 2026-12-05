@@ -25,7 +25,12 @@ import {
   NotmeCommandItem,
   NotmeCommandList,
 } from "@/components/ui";
-import { tauriApi } from "@/lib/tauri-api";
+import {
+  getDefaultSprintSchema,
+  serializeViewConfig,
+} from "@/features/database/databaseEngine";
+import { getLocalDateString } from "@/lib/date";
+import { tauriApi, toPageSummary, type PageKind } from "@/lib/tauri-api";
 import { buildJournalTemplate } from "@/lib/templates";
 import { useCommandStore, useWorkspaceStore } from "@/stores";
 
@@ -55,6 +60,18 @@ export function CommandPalette() {
   } = useWorkspaceStore();
 
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+
+  useEffect(() => {
+    if (!paletteOpen) {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedQuery(query);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [query, paletteOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -70,40 +87,43 @@ export function CommandPalette() {
   }, [paletteOpen, togglePalette, setFocusMode]);
 
   const { data: ftsHits = [] } = useQuery({
-    queryKey: ["palette-search", activeWorkspaceId, query],
+    queryKey: ["palette-search", activeWorkspaceId, debouncedQuery],
     queryFn: () =>
-      activeWorkspaceId && query.trim()
-        ? tauriApi.searchWorkspace(activeWorkspaceId, query, 8)
+      activeWorkspaceId && debouncedQuery.trim()
+        ? tauriApi.searchWorkspace(activeWorkspaceId, debouncedQuery, 8)
         : Promise.resolve([]),
-    enabled: paletteOpen && Boolean(activeWorkspaceId) && query.trim().length > 0,
+    enabled: paletteOpen && Boolean(activeWorkspaceId) && debouncedQuery.trim().length > 0,
   });
 
-  const createWorkspaceItem = async (defaultTitle: string, icon: string) => {
+  const createWorkspaceItem = async (
+    defaultTitle: string,
+    icon: string,
+    kind: PageKind = "doc"
+  ) => {
     if (!activeWorkspaceId) return;
     setPaletteOpen(false);
     const created = await tauriApi.createPage({
       workspaceId: activeWorkspaceId,
       title: query.trim() || defaultTitle,
       icon,
+      kind,
     });
-    upsertPageSummary({
-      id: created.id,
-      workspaceId: created.workspaceId,
-      parentId: created.parentId,
-      title: created.title,
-      icon: created.icon,
-      isFavorite: created.isFavorite,
-      isTrashed: created.isTrashed,
-      trashedAt: created.trashedAt,
-      sortOrder: created.sortOrder,
-      updatedAt: created.updatedAt,
-    });
+    if (kind === "database") {
+      await tauriApi.createDatabase({
+        workspaceId: activeWorkspaceId,
+        pageId: created.id,
+        title: created.title,
+        schemaJson: JSON.stringify(getDefaultSprintSchema()),
+        viewsJson: serializeViewConfig({}),
+      });
+    }
+    upsertPageSummary(toPageSummary(created));
     openPageInTab(created.id, created.title, true);
     setQuery("");
   };
 
-  const handleNewPage = () => createWorkspaceItem("Halaman Baru", "file-text");
-  const handleNewDatabase = () => createWorkspaceItem("Database Baru", "database");
+  const handleNewPage = () => createWorkspaceItem("Halaman Baru", "file-text", "doc");
+  const handleNewDatabase = () => createWorkspaceItem("Database Baru", "database", "database");
 
   return (
     <NotmeCommandDialog
@@ -270,7 +290,7 @@ export function CommandPalette() {
             onSelect={async () => {
               setPaletteOpen(false);
               if (!activeWorkspaceId) return;
-              const today = new Date().toISOString().slice(0, 10);
+              const today = getLocalDateString();
               const existing = pages.find((p) => p.title === today);
               if (existing) {
                 openPageInTab(existing.id, existing.title);
@@ -280,22 +300,11 @@ export function CommandPalette() {
               const created = await tauriApi.createPage({
                 workspaceId: activeWorkspaceId,
                 title: today,
-                icon: "📅",
+                icon: "calendar",
                 contentJson,
                 plainText,
               });
-              upsertPageSummary({
-                id: created.id,
-                workspaceId: created.workspaceId,
-                parentId: created.parentId,
-                title: created.title,
-                icon: created.icon,
-                isFavorite: created.isFavorite,
-                isTrashed: created.isTrashed,
-                trashedAt: created.trashedAt,
-                sortOrder: created.sortOrder,
-                updatedAt: created.updatedAt,
-              });
+              upsertPageSummary(toPageSummary(created));
               openPageInTab(created.id, created.title);
             }}
           >

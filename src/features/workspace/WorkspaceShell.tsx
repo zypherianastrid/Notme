@@ -1,31 +1,26 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   Database,
   Download,
   Eye,
+  FolderOpen,
   Inbox,
   Keyboard,
   Monitor,
   Moon,
   Palette,
   Sun,
+  Trash2,
   Type,
   X,
   ZoomIn,
 } from "lucide-react";
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from "react-resizable-panels";
-import {
-  NotmeBadge,
-  NotmeButton,
-  NotmeModal,
-  NotmeScrollArea,
-  NotmeSkeleton,
-  NotmeSwitch,
-} from "@/components/ui";
+import { NotmeBadge, NotmeButton, NotmeModal, NotmeScrollArea, NotmeSkeleton, NotmeSwitch, notmeToast } from "@/components/ui";
 import { PeekPageModal } from "@/features/editor/PeekPageModal";
-import { ExportImportModal } from "@/features/export/ExportImportModal";
-import { TemplateGalleryModal } from "@/features/templates/TemplateGalleryModal";
+import { tauriApi } from "@/lib/tauri-api";
 import type { AccentTheme, ThemeMode } from "@/lib/theme";
 import { useCommandStore, useWorkspaceStore, type EditorFontFamily, type EditorScale } from "@/stores";
 import { CollectionsView } from "./CollectionsView";
@@ -54,15 +49,27 @@ const EDITOR_FONTS: { value: EditorFontFamily; label: string }[] = [
 
 const EDITOR_SCALES: EditorScale[] = [100, 110, 120, 135, 150];
 
-// [OPTIMASI-#5] Lazy load Graph & Canvas untuk mengurangi ukuran chunk startup
+// [OPTIMASI-#5] Lazy load Graph, Canvas, dan Modal jarang dipakai untuk meringankan startup bundle
 const GraphAndCanvasWorkspace = lazy(() =>
   import("@/features/graph/GraphAndCanvasWorkspace").then((m) => ({
     default: m.GraphAndCanvasWorkspace,
   }))
 );
+const ExportImportModal = lazy(() =>
+  import("@/features/export/ExportImportModal").then((m) => ({
+    default: m.ExportImportModal,
+  }))
+);
+const TemplateGalleryModal = lazy(() =>
+  import("@/features/templates/TemplateGalleryModal").then((m) => ({
+    default: m.TemplateGalleryModal,
+  }))
+);
 
 export function WorkspaceShell() {
+  const queryClient = useQueryClient();
   const {
+    activeWorkspaceId,
     pages,
     tabs,
     activeTabId,
@@ -88,7 +95,11 @@ export function WorkspaceShell() {
     setEditorFullWidth,
     openPageInTab,
   } = useWorkspaceStore();
-  const { setExportImportOpen } = useCommandStore();
+  const { exportImportOpen, templateGalleryOpen, setExportImportOpen } = useCommandStore();
+  const { data: health } = useQuery({
+    queryKey: ["app-health"],
+    queryFn: () => tauriApi.appHealth(),
+  });
   const [settingsTab, setSettingsTab] = useState<"appearance" | "typography" | "shortcuts" | "data">("appearance");
   const sidebarPanelRef = useRef<ImperativePanelHandle | null>(null);
 
@@ -204,7 +215,13 @@ export function WorkspaceShell() {
               paneRole="right"
               compact
               onCloseSplit={closeSplitPane}
-              onChangeSplitPage={(id) => setSplitPage(id)}
+              onChangeSplitPage={(id) => {
+                if (id === activeTab.pageId) {
+                  notmeToast.info({ title: "Pilih halaman berbeda untuk panel kanan" });
+                  return;
+                }
+                setSplitPage(id);
+              }}
             />
           </Panel>
         </PanelGroup>
@@ -359,7 +376,9 @@ export function WorkspaceShell() {
                         </span>
                       </div>
                     </div>
-                    <NotmeBadge variant="outline">v0.1.0 · x64</NotmeBadge>
+                    <NotmeBadge variant="outline">
+                      {health ? `v${health.version} · x64` : "v0.2.0 · x64"}
+                    </NotmeBadge>
                   </div>
 
                   <div>
@@ -379,7 +398,14 @@ export function WorkspaceShell() {
                                 ? "border-2 border-[var(--notme-accent)] bg-[var(--notme-bg-app)] text-[var(--notme-accent-text)]"
                                 : ""
                             }`}
-                            onClick={() => setThemeMode(m.value)}
+                            onClick={() => {
+                              setThemeMode(m.value);
+                              if (activeWorkspaceId) {
+                                void tauriApi
+                                  .updateWorkspace({ id: activeWorkspaceId, theme: m.value })
+                                  .then(() => queryClient.invalidateQueries({ queryKey: ["workspaces"] }));
+                              }
+                            }}
                           >
                             <Icon className="h-5 w-5" aria-hidden="true" />
                             <span>{m.label}</span>
@@ -409,7 +435,14 @@ export function WorkspaceShell() {
                                 : "hover:ring-2 hover:ring-[var(--notme-border-strong)] hover:ring-offset-1 hover:ring-offset-[var(--notme-bg-elevated)]"
                             }`}
                             style={{ backgroundColor: a.hex }}
-                            onClick={() => setAccentTheme(a.value)}
+                            onClick={() => {
+                              setAccentTheme(a.value);
+                              if (activeWorkspaceId) {
+                                void tauriApi
+                                  .updateWorkspace({ id: activeWorkspaceId, accent: a.value })
+                                  .then(() => queryClient.invalidateQueries({ queryKey: ["workspaces"] }));
+                              }
+                            }}
                           >
                             {selected && <Check className="h-3.5 w-3.5 text-white" aria-hidden="true" />}
                           </NotmeButton>
@@ -471,7 +504,7 @@ export function WorkspaceShell() {
                   <div>
                     <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.06em] text-[var(--notme-text-muted)]">
                       <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>SKALA TAMPILAN EDITOR (SCALE)</span>
+                      <span>SKALA ANTARMUKA (SCALE)</span>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {EDITOR_SCALES.map((sc) => (
@@ -510,7 +543,7 @@ export function WorkspaceShell() {
                     ["Tautan Halaman (Backlink)", "[["],
                     ["Duplikat Blok Aktif", "Ctrl + D"],
                     ["Perbesar / Perkecil Scale", "Ctrl + = / -"],
-                    ["Reset Scale (100%)", "Ctrl + 0"],
+                    ["Reset Skala (120%)", "Ctrl + 0"],
                     ["Buka / Tutup Sidebar", "Ctrl + \\"],
                   ].map(([label, keys]) => (
                     <div
@@ -529,19 +562,76 @@ export function WorkspaceShell() {
               {settingsTab === "data" && (
                 <div className="flex flex-col gap-4">
                   <p className="m-0 text-sm text-[var(--notme-text-muted)]">
-                    Seluruh catatan, database relasional, backlinks, dan snapshot versi tersimpan lokal di SQLite.
+                    Seluruh catatan, database relasional, backlinks, dan snapshot versi tersimpan lokal di perangkat Anda.
                   </p>
-                  <NotmeButton
-                    variant="primary"
-                    className="w-fit"
-                    leftIcon={<Download className="h-4 w-4" aria-hidden="true" />}
-                    onClick={() => {
-                      setSettingsOpen(false);
-                      setExportImportOpen(true);
-                    }}
-                  >
-                    Buka Ekspor &amp; Impor (.md, .json, HTML, PDF)
-                  </NotmeButton>
+                  <div className="rounded-[10px] border border-[var(--notme-border)] bg-[var(--notme-bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--notme-text-muted)]">
+                    Diagnostik Penyimpanan:{" "}
+                    <span className="font-mono font-medium text-[var(--notme-text-primary)]">
+                      {health ? `${health.dbEngine}${health.fts5Enabled ? " · FTS5" : ""}` : "Local SQLite"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <NotmeButton
+                      variant="primary"
+                      className="w-fit"
+                      leftIcon={<Download className="h-4 w-4" aria-hidden="true" />}
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        setExportImportOpen(true);
+                      }}
+                    >
+                      Buka Ekspor &amp; Impor (.md, .json, HTML, PDF)
+                    </NotmeButton>
+                    <NotmeButton
+                      data-testid="setting-open-logs"
+                      variant="secondary"
+                      className="w-fit"
+                      leftIcon={<FolderOpen className="h-4 w-4" aria-hidden="true" />}
+                      onClick={async () => {
+                        try {
+                          const dir = await tauriApi.openLogDir();
+                          notmeToast.info({
+                            title: "Folder log diagnostik",
+                            description: dir,
+                          });
+                        } catch (err) {
+                          notmeToast.error({
+                            title: "Gagal membuka folder log",
+                            description:
+                              err instanceof Error ? err.message : "Periksa izin direktori lokal.",
+                          });
+                        }
+                      }}
+                    >
+                      Buka Folder Log
+                    </NotmeButton>
+                    <NotmeButton
+                      data-testid="setting-purge-assets"
+                      variant="secondary"
+                      className="w-fit"
+                      leftIcon={<Trash2 className="h-4 w-4" aria-hidden="true" />}
+                      onClick={async () => {
+                        try {
+                          const removed = await tauriApi.purgeOrphanAssets();
+                          notmeToast.success({
+                            title: "Pembersihan aset selesai",
+                            description:
+                              removed > 0
+                                ? `${removed} berkas lampiran tidak terpakai telah dihapus.`
+                                : "Tidak ada berkas lampiran yatim ditemukan.",
+                          });
+                        } catch (err) {
+                          notmeToast.error({
+                            title: "Gagal membersihkan aset yatim",
+                            description:
+                              err instanceof Error ? err.message : "Periksa folder assets lokal.",
+                          });
+                        }
+                      }}
+                    >
+                      Bersihkan Aset Yatim
+                    </NotmeButton>
+                  </div>
                 </div>
               )}
             </NotmeScrollArea>
@@ -549,8 +639,16 @@ export function WorkspaceShell() {
         </div>
       </NotmeModal>
 
-      <ExportImportModal />
-      <TemplateGalleryModal />
+      {exportImportOpen && (
+        <Suspense fallback={null}>
+          <ExportImportModal />
+        </Suspense>
+      )}
+      {templateGalleryOpen && (
+        <Suspense fallback={null}>
+          <TemplateGalleryModal />
+        </Suspense>
+      )}
       <PeekPageModal />
     </div>
   );

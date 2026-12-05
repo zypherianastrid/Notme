@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import { ChevronLeft, ChevronRight, Copy, Minus, Plus, Square, X } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -56,6 +56,30 @@ export function NotmeTitlebar({
   rightSlot,
 }: NotmeTitlebarProps) {
   const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    void import("@tauri-apps/api/window")
+      .then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        if (!active) return;
+        setIsMaximized(await win.isMaximized());
+        unlisten = await win.onResized(async () => {
+          if (active) setIsMaximized(await win.isMaximized());
+        });
+      })
+      .catch(() => {
+        // ignore outside Tauri window
+      });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   const handleMinimize = () => {
     onMinimize?.();
@@ -147,7 +171,7 @@ export function NotmeTitlebar({
                   type="button"
                   aria-label={`Tutup ${tab.title}`}
                   onClick={() => onCloseTab(tab.id)}
-                  className="mr-1.5 inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded opacity-0 transition-opacity hover:bg-[var(--notme-border)] group-hover:opacity-100 focus-visible:opacity-100"
+                  className="mr-1.5 inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded opacity-0 transition-opacity hover:bg-[var(--notme-border)] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
                 </button>

@@ -1,9 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { FilePlus2, LayoutTemplate, Sparkles } from "lucide-react";
 import { NotmeBadge, NotmeButton, NotmeModal, NotmeScrollArea, notmeToast } from "@/components/ui";
-import { tauriApi } from "@/lib/tauri-api";
-import { loadAllTemplates, saveCustomTemplate, type NotmeTemplate } from "@/lib/templates";
+import { tauriApi, toPageSummary } from "@/lib/tauri-api";
+import {
+  loadAllTemplates,
+  loadAllTemplatesFromKv,
+  saveCustomTemplate,
+  type NotmeTemplate,
+} from "@/lib/templates";
 import { useCommandStore, useWorkspaceStore } from "@/stores";
 
 export function TemplateGalleryModal() {
@@ -13,6 +18,17 @@ export function TemplateGalleryModal() {
     useWorkspaceStore();
   const [templates, setTemplates] = useState<NotmeTemplate[]>(() => loadAllTemplates());
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!templateGalleryOpen) return;
+    let active = true;
+    void loadAllTemplatesFromKv().then((loaded) => {
+      if (active) setTemplates(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [templateGalleryOpen]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
 
@@ -27,18 +43,7 @@ export function TemplateGalleryModal() {
         contentJson: JSON.stringify(tpl.content),
         plainText: tpl.plainText,
       });
-      upsertPageSummary({
-        id: created.id,
-        workspaceId: created.workspaceId,
-        parentId: created.parentId,
-        title: created.title,
-        icon: created.icon,
-        isFavorite: created.isFavorite,
-        isTrashed: created.isTrashed,
-        trashedAt: created.trashedAt,
-        sortOrder: created.sortOrder,
-        updatedAt: created.updatedAt,
-      });
+      upsertPageSummary(toPageSummary(created));
       await queryClient.invalidateQueries({ queryKey: ["pages", activeWorkspaceId] });
       openPageInTab(created.id, created.title);
       setTemplateGalleryOpen(false);

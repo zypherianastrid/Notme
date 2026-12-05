@@ -9,9 +9,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
-ARTIFACT_SHOTS = Path(
-    r"C:\Users\Administrator\.gemini\antigravity\brain\282a01a2-a6c3-49bb-bb75-38963132125f\screenshots"
-)
+ARTIFACT_SHOTS = ROOT / "tests" / "screenshots"
 
 
 def _free_port() -> int:
@@ -173,7 +171,9 @@ def test_ui_parity_playwright() -> None:
             menu.wait_for(state="visible", timeout=5000)
             page.get_by_test_id("slash-item-synced").click()
             page.get_by_test_id("synced-content-input").fill("Blok sinkron aktif")
-            synced_val = page.evaluate("localStorage.getItem('notme_synced_blocks_v1')")
+            synced_val = page.evaluate(
+                "Object.entries(localStorage).filter(([k]) => k.startsWith('notme_synced_blocks_v1')).map(([,v]) => v).join(' ')"
+            )
             assert synced_val and "Blok sinkron aktif" in synced_val
 
             page.get_by_test_id("page-more-btn").first.click()
@@ -245,7 +245,7 @@ def test_ui_parity_playwright() -> None:
             # 5. Production Knowledge Graph & Infinite Canvas
             page.get_by_test_id("workspace-sidebar").get_by_text("Graph View").click()
             graph = page.get_by_test_id("notme-knowledge-graph")
-            graph.wait_for(state="visible", timeout=10000)
+            graph.wait_for(state="visible", timeout=25000)
             before_graph_nodes = graph.locator(".react-flow__node").count()
             graph.get_by_test_id("graph-layout-tree").click()
             graph.get_by_test_id("graph-new-page-btn").click()

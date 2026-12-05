@@ -10,7 +10,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Plus, Trash2 } from "lucide-react";
+import { GripVertical, Plus, Trash2 } from "lucide-react";
 import { NotmeButton } from "@/components/ui";
 import { getOptionTone, getToneStyle, type ParsedRow, type PropertyDef } from "../databaseEngine";
 
@@ -53,27 +53,38 @@ function KanbanCard({
     <div
       ref={setNodeRef}
       style={style}
-      {...attributes}
-      {...listeners}
-      onClick={() => onOpenRow(row)}
-      className="group cursor-pointer rounded-[12px] border border-[var(--notme-border)] bg-[var(--notme-bg-elevated)] p-3 shadow-[var(--notme-shadow-sm)] transition-shadow hover:border-[var(--notme-accent-border)] hover:shadow-[var(--notme-shadow-md)]"
+      className="group rounded-[12px] border border-[var(--notme-border)] bg-[var(--notme-bg-elevated)] p-3 shadow-[var(--notme-shadow-sm)] transition-shadow hover:border-[var(--notme-accent-border)] hover:shadow-[var(--notme-shadow-md)]"
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="font-medium text-[var(--notme-text-primary)]">{title}</div>
+      <div className="flex items-start justify-between gap-1.5">
+        <NotmeButton
+          {...attributes}
+          {...listeners}
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`Seret kartu ${title}`}
+          className="h-5 w-4 shrink-0 cursor-grab px-0 text-[var(--notme-text-muted)] opacity-45 transition-opacity hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing"
+        >
+          <GripVertical className="h-3 w-3" aria-hidden="true" />
+        </NotmeButton>
+        <NotmeButton
+          variant="ghost"
+          size="sm"
+          className="h-auto min-w-0 flex-1 justify-start whitespace-normal px-1 py-0 text-left font-medium text-[var(--notme-text-primary)] hover:bg-transparent"
+          onClick={() => onOpenRow(row)}
+        >
+          {title}
+        </NotmeButton>
         <NotmeButton
           variant="ghost"
           size="icon-sm"
           aria-label="Hapus kartu"
-          className="h-5 w-5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDeleteRow(row.id);
-          }}
+          className="h-5 w-5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+          onClick={() => onDeleteRow(row.id)}
         >
           <Trash2 className="h-3 w-3 text-[var(--notme-text-muted)]" aria-hidden="true" />
         </NotmeButton>
       </div>
-      <div className="mt-2 flex items-center justify-between gap-2">
+      <div className="mt-2 flex items-center justify-between gap-2 pl-5">
         {priority ? (
           <span
             className="inline-block rounded-full px-2 py-0.5 text-[11px] font-medium"

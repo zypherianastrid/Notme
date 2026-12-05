@@ -1,4 +1,5 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useRef, useState, type CSSProperties } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   DndContext,
   PointerSensor,
@@ -27,6 +28,7 @@ import {
   FilePlus2,
   FileText,
   Folder,
+  FolderInput,
   FolderKanban,
   GripVertical,
   Inbox,
@@ -59,7 +61,8 @@ import {
 } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { collapseVariants } from "@/lib/motion";
-import { tauriApi, type PageSummary } from "@/lib/tauri-api";
+import { getLocalDateString } from "@/lib/date";
+import { tauriApi, toPageSummary, type PageSummary } from "@/lib/tauri-api";
 import { buildJournalTemplate } from "@/lib/templates";
 import { useCommandStore, useWorkspaceStore } from "@/stores";
 
@@ -96,10 +99,26 @@ interface SortableTreeItemProps {
   onSelect: (page: PageSummary) => void;
   onToggleExpand: (pageId: string) => void;
   onCreateChild: (parentId: string) => void;
+  onRequestMove: (page: PageSummary) => void;
   onOpenNewTab: (page: PageSummary) => void;
   onOpenSplit: (page: PageSummary) => void;
   onToggleFavorite: (page: PageSummary) => void;
   onTrash: (page: PageSummary) => void;
+}
+
+function collectSubtreeIds(pages: PageSummary[], rootId: string): Set<string> {
+  const blocked = new Set<string>([rootId]);
+  const queue = [rootId];
+  while (queue.length > 0) {
+    const cur = queue.pop()!;
+    for (const p of pages) {
+      if (p.parentId === cur && !blocked.has(p.id)) {
+        blocked.add(p.id);
+        queue.push(p.id);
+      }
+    }
+  }
+  return blocked;
 }
 
 function renderPageIcon(icon: string | null) {
@@ -147,6 +166,7 @@ function SortableTreeItem({
   onSelect,
   onToggleExpand,
   onCreateChild,
+  onRequestMove,
   onOpenNewTab,
   onOpenSplit,
   onToggleFavorite,
@@ -192,6 +212,12 @@ function SortableTreeItem({
               Tambah sub-halaman
             </NotmeContextMenuItem>
             <NotmeContextMenuItem
+              icon={<FolderInput className="h-3.5 w-3.5" aria-hidden="true" />}
+              onSelect={() => onRequestMove(node)}
+            >
+              Pindahkan ke...
+            </NotmeContextMenuItem>
+            <NotmeContextMenuItem
               icon={<Star className="h-3.5 w-3.5" aria-hidden="true" />}
               onSelect={() => onToggleFavorite(node)}
             >
@@ -220,7 +246,7 @@ function SortableTreeItem({
           <span
             {...attributes}
             {...listeners}
-            className="inline-flex h-5 w-4 shrink-0 cursor-grab items-center justify-center opacity-0 transition-opacity group-hover:opacity-60 active:cursor-grabbing"
+            className="inline-flex h-5 w-4 shrink-0 cursor-grab items-center justify-center opacity-0 transition-opacity group-hover:opacity-60 group-focus-within:opacity-60 focus-visible:opacity-100 active:cursor-grabbing"
             aria-label={`Seret ${node.title}`}
           >
             <GripVertical className="h-3 w-3" aria-hidden="true" />
@@ -261,7 +287,7 @@ function SortableTreeItem({
             variant="ghost"
             size="icon-sm"
             aria-label={`Sub-halaman untuk ${node.title}`}
-            className="h-5 w-5 p-0 opacity-0 transition-opacity group-hover:opacity-100"
+            className="h-5 w-5 p-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
             onClick={() => onCreateChild(node.id)}
           >
             <Plus className="h-3 w-3" aria-hidden="true" />
@@ -288,6 +314,7 @@ function SortableTreeItem({
                 onSelect={onSelect}
                 onToggleExpand={onToggleExpand}
                 onCreateChild={onCreateChild}
+                onRequestMove={onRequestMove}
                 onOpenNewTab={onOpenNewTab}
                 onOpenSplit={onOpenSplit}
                 onToggleFavorite={onToggleFavorite}
@@ -302,6 +329,7 @@ function SortableTreeItem({
 }
 
 export function Sidebar() {
+  const queryClient = useQueryClient();
   const {
     workspaces,
     activeWorkspaceId,
@@ -325,6 +353,10 @@ export function Sidebar() {
   const { setPaletteOpen, setTemplateGalleryOpen } = useCommandStore();
   const [newWsModalOpen, setNewWsModalOpen] = useState(false);
   const [newWsName, setNewWsName] = useState("");
+  const [movingPage, setMovingPage] = useState<PageSummary | null>(null);
+  const creatingPageRef = useRef(false);
+  const lastPageCreateMsRef = useRef(0);
+  const creatingWsRef = useRef(false);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0];
   const activeTab = tabs.find((t) => t.id === activeTabId);
@@ -340,59 +372,85 @@ export function Sidebar() {
   );
 
   const handleCreatePage = async (parentId: string | null = null) => {
-    if (!activeWorkspaceId) return;
-    const created = await tauriApi.createPage({
-      workspaceId: activeWorkspaceId,
-      parentId,
-      title: "Halaman Baru",
-      icon: "file-text",
-    });
-    upsertPageSummary({
-      id: created.id,
-      workspaceId: created.workspaceId,
-      parentId: created.parentId,
-      title: created.title,
-      icon: created.icon,
-      isFavorite: created.isFavorite,
-      isTrashed: created.isTrashed,
-      trashedAt: created.trashedAt,
-      sortOrder: created.sortOrder,
-      updatedAt: created.updatedAt,
-    });
-    if (parentId) setExpanded(parentId, true);
-    openPageInTab(created.id, created.title, true);
+    const now = Date.now();
+    if (!activeWorkspaceId || creatingPageRef.current || now - lastPageCreateMsRef.current < 350) {
+      return;
+    }
+    creatingPageRef.current = true;
+    lastPageCreateMsRef.current = now;
+    try {
+      const created = await tauriApi.createPage({
+        workspaceId: activeWorkspaceId,
+        parentId,
+        title: "Halaman Baru",
+        icon: "file-text",
+      });
+      upsertPageSummary(toPageSummary(created));
+      if (parentId) setExpanded(parentId, true);
+      openPageInTab(created.id, created.title, true);
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal membuat halaman",
+        description: err instanceof Error ? err.message : "Periksa izin penyimpanan lokal.",
+      });
+    } finally {
+      creatingPageRef.current = false;
+    }
   };
 
   const handleToggleFavorite = async (page: PageSummary) => {
-    const updated = await tauriApi.updatePage({
-      id: page.id,
-      isFavorite: !page.isFavorite,
-    });
-    upsertPageSummary({ ...page, isFavorite: updated.isFavorite, updatedAt: updated.updatedAt });
+    try {
+      const updated = await tauriApi.updatePage({
+        id: page.id,
+        isFavorite: !page.isFavorite,
+      });
+      upsertPageSummary({ ...page, isFavorite: updated.isFavorite, updatedAt: updated.updatedAt });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal memperbarui favorit",
+        description: err instanceof Error ? err.message : "Terjadi kesalahan penyimpanan.",
+      });
+    }
   };
 
   const handleTrashPage = async (page: PageSummary) => {
-    const trashed = await tauriApi.trashPage(page.id);
-    upsertPageSummary({
-      ...page,
-      isTrashed: true,
-      trashedAt: trashed.trashedAt,
-      updatedAt: trashed.updatedAt,
-    });
-    notmeToast.info({
-      title: "Dipindahkan ke Sampah",
-      description: page.title,
-      actionLabel: "Urungkan",
-      onAction: async () => {
-        const restored = await tauriApi.restorePage(page.id);
-        upsertPageSummary({
-          ...page,
-          isTrashed: false,
-          trashedAt: null,
-          updatedAt: restored.updatedAt,
-        });
-      },
-    });
+    try {
+      const trashed = await tauriApi.trashPage(page.id);
+      upsertPageSummary({
+        ...page,
+        isTrashed: true,
+        trashedAt: trashed.trashedAt,
+        updatedAt: trashed.updatedAt,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["pages", activeWorkspaceId] });
+      notmeToast.info({
+        title: "Dipindahkan ke Sampah",
+        description: page.title,
+        actionLabel: "Urungkan",
+        onAction: async () => {
+          try {
+            const restored = await tauriApi.restorePage(page.id);
+            upsertPageSummary({
+              ...page,
+              isTrashed: false,
+              trashedAt: null,
+              updatedAt: restored.updatedAt,
+            });
+            void queryClient.invalidateQueries({ queryKey: ["pages", activeWorkspaceId] });
+          } catch (err) {
+            notmeToast.error({
+              title: "Gagal memulihkan halaman",
+              description: err instanceof Error ? err.message : "Coba pulihkan dari Sampah.",
+            });
+          }
+        },
+      });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal memindahkan ke Sampah",
+        description: err instanceof Error ? err.message : "Terjadi kesalahan saat menghapus.",
+      });
+    }
   };
 
   const handleDragEnd = async (event: DragEndEvent) => {
@@ -410,66 +468,116 @@ export function Sidebar() {
     const newIndex = siblings.findIndex((p) => p.id === overPage.id);
     if (oldIndex < 0 || newIndex < 0) return;
 
+    const prevPages = pages;
     const reordered = arrayMove(siblings, oldIndex, newIndex);
     const updatedPages = pages.map((p) => {
       const idx = reordered.findIndex((r) => r.id === p.id);
       return idx >= 0 ? { ...p, sortOrder: idx } : p;
     });
     setPages(updatedPages, trashedPages);
-    await Promise.all(
-      reordered.map((item, idx) => tauriApi.movePage(item.id, overPage.parentId, idx))
-    );
+    try {
+      await Promise.all(
+        reordered.map((item, idx) => tauriApi.movePage(item.id, overPage.parentId, idx))
+      );
+    } catch (err) {
+      setPages(prevPages, trashedPages);
+      notmeToast.error({
+        title: "Gagal mengubah urutan halaman",
+        description: err instanceof Error ? err.message : "Urutan dikembalikan ke kondisi semula.",
+      });
+    }
+  };
+
+  const handleMoveToParent = async (target: PageSummary, nextParentId: string | null) => {
+    setMovingPage(null);
+    if (target.parentId === nextParentId) return;
+    try {
+      const moved = await tauriApi.movePage(target.id, nextParentId, 0);
+      upsertPageSummary(toPageSummary(moved));
+      if (nextParentId) setExpanded(nextParentId, true);
+      void queryClient.invalidateQueries({ queryKey: ["pages", activeWorkspaceId] });
+      notmeToast.success({
+        title: "Halaman dipindahkan",
+        description: nextParentId
+          ? `"${target.title}" dipindahkan ke sub-halaman.`
+          : `"${target.title}" dipindahkan ke root workspace.`,
+      });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal memindahkan halaman",
+        description: err instanceof Error ? err.message : "Periksa relasi induk-anak halaman.",
+      });
+    }
   };
 
   const handleSwitchWorkspace = async (workspaceId: string) => {
-    setActiveWorkspace(workspaceId);
-    const allPages = await tauriApi.listPages(workspaceId, true);
-    setPages(
-      allPages.filter((p) => !p.isTrashed),
-      allPages.filter((p) => p.isTrashed)
-    );
+    try {
+      setActiveWorkspace(workspaceId);
+      const allPages = await tauriApi.listPages(workspaceId, true);
+      setPages(
+        allPages.filter((p) => !p.isTrashed),
+        allPages.filter((p) => p.isTrashed)
+      );
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal berpindah workspace",
+        description: err instanceof Error ? err.message : "Periksa database lokal.",
+      });
+    }
   };
 
   const handleCreateWorkspace = async () => {
-    if (!newWsName.trim()) return;
-    const ws = await tauriApi.createWorkspace({ name: newWsName.trim(), icon: newWsName.trim()[0]?.toUpperCase() ?? "W" });
-    setWorkspaces([...workspaces, ws]);
-    setNewWsName("");
-    setNewWsModalOpen(false);
-    await handleSwitchWorkspace(ws.id);
-    notmeToast.success({ title: "Workspace dibuat", description: ws.name });
+    if (!newWsName.trim() || creatingWsRef.current) return;
+    creatingWsRef.current = true;
+    try {
+      const ws = await tauriApi.createWorkspace({
+        name: newWsName.trim(),
+        icon: newWsName.trim()[0]?.toUpperCase() ?? "W",
+      });
+      setWorkspaces([...workspaces, ws]);
+      setNewWsName("");
+      setNewWsModalOpen(false);
+      await handleSwitchWorkspace(ws.id);
+      notmeToast.success({ title: "Workspace dibuat", description: ws.name });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal membuat workspace",
+        description: err instanceof Error ? err.message : "Nama tidak valid atau database sibuk.",
+      });
+    } finally {
+      creatingWsRef.current = false;
+    }
   };
 
   const handleOpenTodayJournal = async () => {
-    if (!activeWorkspaceId) return;
-    const today = new Date().toISOString().slice(0, 10);
+    if (!activeWorkspaceId || creatingPageRef.current) return;
+    const today = getLocalDateString();
     const existing = pages.find((p) => p.title === today);
     if (existing) {
       openPageInTab(existing.id, existing.title);
       return;
     }
-    const { contentJson, plainText } = buildJournalTemplate(today);
-    const created = await tauriApi.createPage({
-      workspaceId: activeWorkspaceId,
-      title: today,
-      icon: "calendar",
-      contentJson,
-      plainText,
-    });
-    upsertPageSummary({
-      id: created.id,
-      workspaceId: created.workspaceId,
-      parentId: created.parentId,
-      title: created.title,
-      icon: created.icon,
-      isFavorite: created.isFavorite,
-      isTrashed: created.isTrashed,
-      trashedAt: created.trashedAt,
-      sortOrder: created.sortOrder,
-      updatedAt: created.updatedAt,
-    });
-    openPageInTab(created.id, created.title);
-    notmeToast.success({ title: "Jurnal hari ini dibuka", description: today });
+    creatingPageRef.current = true;
+    try {
+      const { contentJson, plainText } = buildJournalTemplate(today);
+      const created = await tauriApi.createPage({
+        workspaceId: activeWorkspaceId,
+        title: today,
+        icon: "calendar",
+        contentJson,
+        plainText,
+      });
+      upsertPageSummary(toPageSummary(created));
+      openPageInTab(created.id, created.title);
+      notmeToast.success({ title: "Jurnal hari ini dibuka", description: today });
+    } catch (err) {
+      notmeToast.error({
+        title: "Gagal membuka jurnal",
+        description: err instanceof Error ? err.message : "Periksa izin penyimpanan lokal.",
+      });
+    } finally {
+      creatingPageRef.current = false;
+    }
   };
 
   return (
@@ -636,6 +744,7 @@ export function Sidebar() {
                     onSelect={(p) => openPageInTab(p.id, p.title)}
                     onToggleExpand={toggleExpand}
                     onCreateChild={(parentId) => void handleCreatePage(parentId)}
+                    onRequestMove={(p) => setMovingPage(p)}
                     onOpenNewTab={(p) => openPageInTab(p.id, p.title, true)}
                     onOpenSplit={(p) => toggleSplitPane(p.id)}
                     onToggleFavorite={(p) => void handleToggleFavorite(p)}
@@ -712,6 +821,52 @@ export function Sidebar() {
           onChange={(e) => setNewWsName(e.target.value)}
           autoFocus
         />
+      </NotmeModal>
+
+      {/* Move Page / Nested Reparenting Modal */}
+      <NotmeModal
+        open={Boolean(movingPage)}
+        onOpenChange={(open) => {
+          if (!open) setMovingPage(null);
+        }}
+        title={movingPage ? `Pindahkan "${movingPage.title}"` : "Pindahkan Halaman"}
+        description="Pilih halaman induk tujuan atau letakkan di tingkat root workspace."
+        footer={
+          <NotmeButton variant="secondary" onClick={() => setMovingPage(null)}>
+            Batal
+          </NotmeButton>
+        }
+      >
+        {movingPage && (
+          <NotmeScrollArea className="max-h-[280px]">
+            <div data-testid="move-page-modal" className="flex flex-col gap-1.5">
+              <NotmeButton
+                variant={movingPage.parentId === null ? "subtle" : "secondary"}
+                className="justify-start"
+                onClick={() => void handleMoveToParent(movingPage, null)}
+              >
+                <Folder className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Root Workspace (Tingkat Atas)</span>
+              </NotmeButton>
+              {(() => {
+                const blocked = collectSubtreeIds(pages, movingPage.id);
+                return pages
+                  .filter((candidate) => !blocked.has(candidate.id))
+                  .map((candidate) => (
+                    <NotmeButton
+                      key={candidate.id}
+                      variant={movingPage.parentId === candidate.id ? "subtle" : "ghost"}
+                      className="justify-start"
+                      onClick={() => void handleMoveToParent(movingPage, candidate.id)}
+                    >
+                      {renderPageIcon(candidate.icon)}
+                      <span className="truncate">{candidate.title}</span>
+                    </NotmeButton>
+                  ));
+              })()}
+            </div>
+          </NotmeScrollArea>
+        )}
       </NotmeModal>
     </aside>
   );

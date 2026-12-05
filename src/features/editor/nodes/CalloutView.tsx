@@ -63,7 +63,7 @@ export function CalloutView({ node, updateAttributes, deleteNode }: NodeViewProp
 
       <NodeViewContent className="min-w-0 flex-1 text-sm leading-relaxed text-[var(--notme-text-primary)] outline-none" />
 
-      <div contentEditable={false} className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100">
+      <div contentEditable={false} className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
         <NotmeButton
           variant="ghost"
           size="icon-sm"

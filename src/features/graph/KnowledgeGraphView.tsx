@@ -30,7 +30,8 @@ import {
   Sparkles,
 } from "lucide-react";
 import { NotmeBadge, NotmeButton, NotmeInput, notmeToast } from "@/components/ui";
-import { tauriApi, type PageLink, type PageSummary } from "@/lib/tauri-api";
+import { tauriApi, toPageSummary, type PageLink, type PageSummary } from "@/lib/tauri-api";
+import { removeWikiLinkFromDocJson, upsertWikiLinkInDocJson } from "@/lib/tiptap-links";
 import { useWorkspaceStore } from "@/stores";
 
 const EMPTY_LINKS: PageLink[] = [];
@@ -120,7 +121,9 @@ function savePositions(
 ) {
   if (!workspaceId) return;
   try {
-    localStorage.setItem(`notme_graph_pos_${workspaceId}`, JSON.stringify(pos));
+    const serialized = JSON.stringify(pos);
+    localStorage.setItem(`notme_graph_pos_${workspaceId}`, serialized);
+    void tauriApi.setKv(workspaceId, "graph_positions", serialized);
   } catch {
     // ignore quota errors
   }
@@ -192,6 +195,23 @@ function KnowledgeGraphInner() {
 
   useEffect(() => {
     setSavedPositions(loadSavedPositions(activeWorkspaceId));
+    if (!activeWorkspaceId) return;
+    let active = true;
+    void tauriApi.getKv(activeWorkspaceId, "graph_positions").then((raw) => {
+      if (!active || !raw) return;
+      try {
+        const parsed = JSON.parse(raw) as Record<string, { x: number; y: number }>;
+        if (parsed && typeof parsed === "object") {
+          setSavedPositions(parsed);
+          localStorage.setItem(`notme_graph_pos_${activeWorkspaceId}`, raw);
+        }
+      } catch {
+        // ignore invalid kv json
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [activeWorkspaceId]);
 
   const { data: links = EMPTY_LINKS } = useQuery({
@@ -311,16 +331,36 @@ function KnowledgeGraphInner() {
         return;
       }
 
+      const targetTitle = targetPage?.title ?? "Tautan";
       const nextTargets = [
         ...existingFromSource,
         {
           targetPageId: targetId,
           sourceBlockId: null,
-          linkText: targetPage?.title ?? "Tautan",
+          linkText: targetTitle,
         },
       ];
 
+      // [TAHAP-1 F-02] Sinkronkan wikiLink node ke pages.content_json agar edit di NotmeEditor tidak menimpa edge Graph
+      try {
+        const sourcePage = await tauriApi.getPage(sourceId);
+        const patched = upsertWikiLinkInDocJson(
+          sourcePage.contentJson,
+          sourcePage.plainText,
+          targetId,
+          targetTitle
+        );
+        await tauriApi.updatePage({
+          id: sourceId,
+          contentJson: patched.contentJson,
+          plainText: patched.plainText,
+        });
+      } catch {
+        // lanjutkan sync links bila page tidak dapat dibaca
+      }
+
       await tauriApi.syncPageLinks(activeWorkspaceId, sourceId, nextTargets);
+      void queryClient.invalidateQueries({ queryKey: ["page", sourceId] });
       void queryClient.invalidateQueries({ queryKey: ["workspace-links", activeWorkspaceId] });
       void queryClient.invalidateQueries({ queryKey: ["backlinks"] });
       notmeToast.success({ title: "Tautan halaman disimpan ke SQLite" });
@@ -347,8 +387,24 @@ function KnowledgeGraphInner() {
           sourceBlockId: l.sourceBlockId,
           linkText: l.linkText,
         }));
+      try {
+        const sourcePage = await tauriApi.getPage(sourceId);
+        const patched = removeWikiLinkFromDocJson(
+          sourcePage.contentJson,
+          sourcePage.plainText,
+          targetId
+        );
+        await tauriApi.updatePage({
+          id: sourceId,
+          contentJson: patched.contentJson,
+          plainText: patched.plainText,
+        });
+      } catch {
+        // lanjutkan hapus link
+      }
       await tauriApi.syncPageLinks(activeWorkspaceId, sourceId, remaining);
       setSelectedEdgeId(null);
+      void queryClient.invalidateQueries({ queryKey: ["page", sourceId] });
       void queryClient.invalidateQueries({ queryKey: ["workspace-links", activeWorkspaceId] });
       void queryClient.invalidateQueries({ queryKey: ["backlinks"] });
       notmeToast.success({ title: "Tautan dihapus dari SQLite" });
@@ -372,18 +428,7 @@ function KnowledgeGraphInner() {
       title: `Simpul Baru ${pages.length + 1}`,
       icon: "file-text",
     });
-    upsertPageSummary({
-      id: created.id,
-      workspaceId: created.workspaceId,
-      parentId: created.parentId,
-      title: created.title,
-      icon: created.icon,
-      isFavorite: created.isFavorite,
-      isTrashed: created.isTrashed,
-      trashedAt: created.trashedAt,
-      sortOrder: created.sortOrder,
-      updatedAt: created.updatedAt,
-    });
+    upsertPageSummary(toPageSummary(created));
     const nextPos = {
       ...savedPositions,
       [created.id]: {

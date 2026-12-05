@@ -25,7 +25,7 @@ interface TimelineViewProps {
   rows: ParsedRow[];
   config: DatabaseViewConfig;
   onUpdateConfig: (patch: Partial<DatabaseViewConfig>) => void;
-  onUpdateCell: (rowId: string, propId: string, value: unknown) => void;
+  onUpdateRowValues: (rowId: string, patch: Record<string, unknown>) => void;
   onAddRow: () => void;
   onOpenRow: (row: ParsedRow) => void;
 }
@@ -35,7 +35,7 @@ export function TimelineView({
   rows,
   config,
   onUpdateConfig,
-  onUpdateCell,
+  onUpdateRowValues,
   onAddRow,
   onOpenRow,
 }: TimelineViewProps) {
@@ -70,11 +70,15 @@ export function TimelineView({
     const endRaw = String(row.values.dueDate ?? startRaw);
     const s = parseISO(startRaw);
     const e = parseISO(endRaw);
+    const patch: Record<string, unknown> = {};
     if (!Number.isNaN(s.getTime())) {
-      onUpdateCell(row.id, "startDate", format(addDays(s, deltaDays), "yyyy-MM-dd"));
+      patch.startDate = format(addDays(s, deltaDays), "yyyy-MM-dd");
     }
     if (!Number.isNaN(e.getTime())) {
-      onUpdateCell(row.id, "dueDate", format(addDays(e, deltaDays), "yyyy-MM-dd"));
+      patch.dueDate = format(addDays(e, deltaDays), "yyyy-MM-dd");
+    }
+    if (Object.keys(patch).length > 0) {
+      onUpdateRowValues(row.id, patch);
     }
   };
 
@@ -188,7 +192,7 @@ export function TimelineView({
                     >
                       <span className="truncate">{String(row.values.title ?? "Untitled")}</span>
                     </NotmeButton>
-                    <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100">
+                    <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
                       <NotmeButton
                         variant="ghost"
                         size="icon-sm"

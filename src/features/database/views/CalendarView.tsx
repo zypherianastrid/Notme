@@ -154,7 +154,7 @@ export function CalendarView({
                     variant="ghost"
                     size="icon-sm"
                     aria-label={`Tambah item pada ${dateStr}`}
-                    className="h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100"
+                    className="h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                     onClick={() => onAddRowOnDate(dateStr)}
                   >
                     <Plus className="h-3 w-3" aria-hidden="true" />

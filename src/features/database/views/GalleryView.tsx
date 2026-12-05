@@ -19,12 +19,16 @@ interface GalleryViewProps {
 }
 
 const COVER_PALETTES = [
-  { bg: "#EEEDFD", Icon: Code2 },
-  { bg: "#FEF3C7", Icon: Search },
-  { bg: "#E6F4EA", Icon: BarChart2 },
-  { bg: "#EEF0F3", Icon: FileText },
-  { bg: "#E8F1FB", Icon: GitBranch },
-  { bg: "#FDECF3", Icon: Sparkles },
+  { bg: "var(--notme-accent-soft)", fg: "var(--notme-accent-text)", Icon: Code2 },
+  { bg: "var(--notme-warning-bg)", fg: "var(--notme-warning-text)", Icon: Search },
+  { bg: "var(--notme-success-bg)", fg: "var(--notme-success-text)", Icon: BarChart2 },
+  { bg: "var(--notme-bg-subtle)", fg: "var(--notme-text-secondary)", Icon: FileText },
+  {
+    bg: "color-mix(in srgb, var(--notme-accent) 16%, var(--notme-bg-elevated))",
+    fg: "var(--notme-accent-text)",
+    Icon: GitBranch,
+  },
+  { bg: "var(--notme-danger-bg)", fg: "var(--notme-danger-text)", Icon: Sparkles },
 ];
 
 export function GalleryView({
@@ -106,14 +110,14 @@ export function GalleryView({
             >
               {showCover && (
                 <div
-                  className="flex h-28 items-center justify-center text-[#3B4048]"
+                  className="flex h-28 items-center justify-center border-b border-[var(--notme-border)]/50"
                   style={
                     customCover
                       ? { backgroundImage: customCover }
-                      : { backgroundColor: palette.bg }
+                      : { backgroundColor: palette.bg, color: palette.fg }
                   }
                 >
-                  {!customCover && <CoverIcon className="h-8 w-8" aria-hidden="true" />}
+                  {!customCover && <CoverIcon className="h-8 w-8 opacity-85" aria-hidden="true" />}
                 </div>
               )}
               <div className="p-3.5">

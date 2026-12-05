@@ -10,10 +10,11 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "001_initial_schema",
-    sql: r#"
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "001_initial_schema",
+        sql: r#"
         CREATE TABLE IF NOT EXISTS workspaces (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -134,7 +135,29 @@ const MIGRATIONS: &[Migration] = &[Migration {
             tokenize = 'unicode61 remove_diacritics 2'
         );
     "#,
-}];
+    },
+    Migration {
+        version: 2,
+        name: "002_tahap1_kind_and_kv_store",
+        sql: r#"
+        ALTER TABLE pages ADD COLUMN kind TEXT NOT NULL DEFAULT 'doc';
+
+        UPDATE pages
+        SET kind = 'database'
+        WHERE title = 'Sprint Board'
+           OR icon = 'database'
+           OR id IN (SELECT page_id FROM databases WHERE page_id IS NOT NULL);
+
+        CREATE TABLE IF NOT EXISTS kv_store (
+            scope TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (scope, key)
+        );
+    "#,
+    },
+];
 
 pub fn run_migrations(conn: &mut Connection) -> NotmeResult<()> {
     conn.execute_batch(

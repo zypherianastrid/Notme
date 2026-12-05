@@ -51,7 +51,7 @@ export function ToggleView({ node, updateAttributes, deleteNode }: NodeViewProps
           placeholder={level ? `Toggle Heading ${level}` : "Judul bagian terlipat..."}
         />
 
-        <div contentEditable={false} className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+        <div contentEditable={false} className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
           <NotmeDropdown
             trigger={
               <NotmeButton variant="ghost" size="sm" className="h-6 px-1.5 text-[11px] text-[var(--notme-text-muted)]">

@@ -1,6 +1,7 @@
 import { create } from "zustand";
+import { createJSONStorage, persist } from "zustand/middleware";
 import { immer } from "zustand/middleware/immer";
-import type { PageSummary, Workspace } from "@/lib/tauri-api";
+import { tauriApi, type PageSummary, type Workspace } from "@/lib/tauri-api";
 import { applyThemeTokens, type AccentTheme, type ThemeMode } from "@/lib/theme";
 
 export type TabKind = "page" | "graph" | "inbox" | "trash" | "collection";
@@ -76,28 +77,58 @@ interface WorkspaceState {
   setEditorFullWidth: (fullWidth: boolean) => void;
   setEditorScale: (scale: EditorScale) => void;
   setPreferredDbView: (pageId: string, view: string) => void;
+  hydrateFromSqlKv: () => Promise<void>;
 }
 
 const DEFAULT_TAB_ID = "tab-initial";
+const VALID_THEMES: ThemeMode[] = ["light", "dark", "system"];
+const VALID_ACCENTS: AccentTheme[] = ["indigo", "teal", "rose", "orange"];
+
+function makeInitialTab(): WorkspaceTab {
+  return {
+    id: DEFAULT_TAB_ID,
+    kind: "page",
+    pageId: null,
+    title: "Product Roadmap Q1",
+    splitPageId: null,
+  };
+}
+
+let kvSyncTimer: ReturnType<typeof setTimeout> | null = null;
+function flushPrefsKv(getState: () => WorkspaceState) {
+  if (kvSyncTimer) {
+    clearTimeout(kvSyncTimer);
+    kvSyncTimer = null;
+  }
+  const s = getState();
+  const payload = {
+    activeWorkspaceId: s.activeWorkspaceId,
+    expandedIds: s.expandedIds,
+    tabs: s.tabs,
+    activeTabId: s.activeTabId,
+    sidebarOpen: s.sidebarOpen,
+    themeMode: s.themeMode,
+    accentTheme: s.accentTheme,
+    editorFontFamily: s.editorFontFamily,
+    editorFontSize: s.editorFontSize,
+    editorFullWidth: s.editorFullWidth,
+    editorScale: s.editorScale,
+    preferredDbViews: s.preferredDbViews,
+  };
+  void tauriApi.setKv("global", "ui_prefs", JSON.stringify(payload));
+}
 
 export const useWorkspaceStore = create<WorkspaceState>()(
-  immer((set) => ({
-    workspaces: [],
-    activeWorkspaceId: null,
-    pages: [],
-    trashedPages: [],
-    expandedIds: {},
+  persist(
+    immer((set, get) => ({
+      workspaces: [],
+      activeWorkspaceId: null,
+      pages: [],
+      trashedPages: [],
+      expandedIds: {},
 
-    tabs: [
-      {
-        id: DEFAULT_TAB_ID,
-        kind: "page",
-        pageId: null,
-        title: "Product Roadmap Q1",
-        splitPageId: null,
-      },
-    ],
-    activeTabId: DEFAULT_TAB_ID,
+      tabs: [makeInitialTab()],
+      activeTabId: DEFAULT_TAB_ID,
     history: [DEFAULT_TAB_ID],
     historyIndex: 0,
 
@@ -115,21 +146,68 @@ export const useWorkspaceStore = create<WorkspaceState>()(
     setWorkspaces: (workspaces) =>
       set((state) => {
         state.workspaces = workspaces;
-        if (!state.activeWorkspaceId && workspaces.length > 0) {
+        const stillExists =
+          state.activeWorkspaceId && workspaces.some((w) => w.id === state.activeWorkspaceId);
+        if (!stillExists && workspaces.length > 0) {
           state.activeWorkspaceId = workspaces[0].id;
         }
       }),
 
     setActiveWorkspace: (workspaceId) =>
       set((state) => {
+        if (state.activeWorkspaceId === workspaceId) return;
         state.activeWorkspaceId = workspaceId;
+        state.pages = [];
+        state.trashedPages = [];
+        state.tabs = [makeInitialTab()];
+        state.activeTabId = DEFAULT_TAB_ID;
+        state.history = [DEFAULT_TAB_ID];
+        state.historyIndex = 0;
+
+        const ws = state.workspaces.find((w) => w.id === workspaceId);
+        if (ws) {
+          const theme = VALID_THEMES.includes(ws.theme as ThemeMode)
+            ? (ws.theme as ThemeMode)
+            : "light";
+          const accent = VALID_ACCENTS.includes(ws.accent as AccentTheme)
+            ? (ws.accent as AccentTheme)
+            : "indigo";
+          state.themeMode = theme;
+          state.accentTheme = accent;
+          if (typeof document !== "undefined") applyThemeTokens(theme, accent);
+        }
       }),
 
     setPages: (pages, trashed) =>
       set((state) => {
         state.pages = pages;
         state.trashedPages = trashed;
-        // Bind initial tab to first active page if unbound
+
+        const activePageIds = new Set(pages.map((p) => p.id));
+        const pageMap = new Map(pages.map((p) => [p.id, p]));
+
+        // Prune page tabs pointing to deleted/trashed/other-workspace pages
+        state.tabs = state.tabs.filter(
+          (t) => t.kind !== "page" || t.pageId === null || activePageIds.has(t.pageId)
+        );
+        for (const tab of state.tabs) {
+          if (tab.kind === "page" && tab.pageId) {
+            const summary = pageMap.get(tab.pageId);
+            if (summary) tab.title = summary.title;
+          }
+          if (tab.splitPageId && (!activePageIds.has(tab.splitPageId) || tab.splitPageId === tab.pageId)) {
+            tab.splitPageId = null;
+          }
+        }
+
+        if (state.tabs.length === 0) {
+          state.tabs.push(makeInitialTab());
+        }
+        if (!state.tabs.some((t) => t.id === state.activeTabId)) {
+          state.activeTabId = state.tabs[0].id;
+        }
+
+        // Bind unbound page tabs to first active page if available
         const active = state.tabs.find((t) => t.id === state.activeTabId);
         if (active && active.kind === "page" && !active.pageId && pages.length > 0) {
           active.pageId = pages[0].id;
@@ -151,9 +229,32 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           targetList.push(page);
         }
 
-        for (const tab of state.tabs) {
-          if (tab.pageId === page.id) {
-            tab.title = page.title;
+        if (page.isTrashed) {
+          state.tabs = state.tabs.filter((t) => t.kind !== "page" || t.pageId !== page.id);
+          for (const tab of state.tabs) {
+            if (tab.splitPageId === page.id) {
+              tab.splitPageId = null;
+            }
+          }
+          if (state.tabs.length === 0) {
+            const fallback = state.pages[0] ?? null;
+            const nextTab = makeInitialTab();
+            if (fallback) {
+              nextTab.pageId = fallback.id;
+              nextTab.title = fallback.title;
+            } else {
+              nextTab.title = "Halaman Baru";
+            }
+            state.tabs.push(nextTab);
+            state.activeTabId = nextTab.id;
+          } else if (!state.tabs.some((t) => t.id === state.activeTabId)) {
+            state.activeTabId = state.tabs[0].id;
+          }
+        } else {
+          for (const tab of state.tabs) {
+            if (tab.pageId === page.id) {
+              tab.title = page.title;
+            }
           }
         }
       }),
@@ -285,19 +386,20 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           active.splitPageId = null;
           return;
         }
-        const fallbackPage =
-          state.pages.find((p) => p.id !== active.pageId)?.id ??
-          state.pages[0]?.id ??
-          active.pageId;
-        active.splitPageId = targetPageId ?? fallbackPage;
+        const candidate =
+          targetPageId ?? state.pages.find((p) => p.id !== active.pageId)?.id ?? null;
+        if (!candidate || candidate === active.pageId) {
+          return;
+        }
+        active.splitPageId = candidate;
       }),
 
     setSplitPage: (pageId) =>
       set((state) => {
         const active = state.tabs.find((t) => t.id === state.activeTabId);
-        if (active) {
-          active.splitPageId = pageId;
-        }
+        if (!active) return;
+        if (pageId && pageId === active.pageId) return;
+        active.splitPageId = pageId;
       }),
 
     closeSplitPane: () =>
@@ -333,41 +435,112 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         state.settingsOpen = open;
       }),
 
-    setThemeMode: (mode) =>
+    setThemeMode: (mode) => {
       set((state) => {
         state.themeMode = mode;
         applyThemeTokens(mode, state.accentTheme);
-      }),
+      });
+      flushPrefsKv(get);
+    },
 
-    setAccentTheme: (accent) =>
+    setAccentTheme: (accent) => {
       set((state) => {
         state.accentTheme = accent;
         applyThemeTokens(state.themeMode, accent);
-      }),
+      });
+      flushPrefsKv(get);
+    },
 
-    setEditorFontFamily: (font) =>
+    setEditorFontFamily: (font) => {
       set((state) => {
         state.editorFontFamily = font;
-      }),
+      });
+      flushPrefsKv(get);
+    },
 
-    setEditorFontSize: (size) =>
+    setEditorFontSize: (size) => {
       set((state) => {
         state.editorFontSize = size;
-      }),
+      });
+      flushPrefsKv(get);
+    },
 
-    setEditorFullWidth: (fullWidth) =>
+    setEditorFullWidth: (fullWidth) => {
       set((state) => {
         state.editorFullWidth = fullWidth;
-      }),
+      });
+      flushPrefsKv(get);
+    },
 
-    setEditorScale: (scale) =>
+    setEditorScale: (scale) => {
       set((state) => {
         state.editorScale = scale;
-      }),
+      });
+      flushPrefsKv(get);
+    },
 
-    setPreferredDbView: (pageId, view) =>
+    setPreferredDbView: (pageId, view) => {
       set((state) => {
         state.preferredDbViews[pageId] = view;
-      }),
-  }))
+      });
+      flushPrefsKv(get);
+    },
+
+    hydrateFromSqlKv: async () => {
+      try {
+        const raw = await tauriApi.getKv("global", "ui_prefs");
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as Partial<WorkspaceState>;
+        set((state) => {
+          if (parsed.activeWorkspaceId) state.activeWorkspaceId = parsed.activeWorkspaceId;
+          if (parsed.expandedIds) state.expandedIds = parsed.expandedIds;
+          if (Array.isArray(parsed.tabs) && parsed.tabs.length > 0) state.tabs = parsed.tabs;
+          if (parsed.activeTabId) state.activeTabId = parsed.activeTabId;
+          if (typeof parsed.sidebarOpen === "boolean") state.sidebarOpen = parsed.sidebarOpen;
+          if (parsed.themeMode && VALID_THEMES.includes(parsed.themeMode)) {
+            state.themeMode = parsed.themeMode;
+          }
+          if (parsed.accentTheme && VALID_ACCENTS.includes(parsed.accentTheme)) {
+            state.accentTheme = parsed.accentTheme;
+          }
+          if (parsed.editorFontFamily) state.editorFontFamily = parsed.editorFontFamily;
+          if (parsed.editorFontSize) state.editorFontSize = parsed.editorFontSize;
+          if (typeof parsed.editorFullWidth === "boolean") {
+            state.editorFullWidth = parsed.editorFullWidth;
+          }
+          if (parsed.editorScale) state.editorScale = parsed.editorScale;
+          if (parsed.preferredDbViews) state.preferredDbViews = parsed.preferredDbViews;
+          if (typeof document !== "undefined") {
+            applyThemeTokens(state.themeMode, state.accentTheme);
+          }
+        });
+      } catch {
+        // ignore malformed kv prefs
+      }
+    },
+  })),
+  {
+    name: "notme-workspace-prefs-v1",
+    storage: createJSONStorage(() => localStorage),
+    partialize: (state) => ({
+      activeWorkspaceId: state.activeWorkspaceId,
+      expandedIds: state.expandedIds,
+      tabs: state.tabs,
+      activeTabId: state.activeTabId,
+      sidebarOpen: state.sidebarOpen,
+      themeMode: state.themeMode,
+      accentTheme: state.accentTheme,
+      editorFontFamily: state.editorFontFamily,
+      editorFontSize: state.editorFontSize,
+      editorFullWidth: state.editorFullWidth,
+      editorScale: state.editorScale,
+      preferredDbViews: state.preferredDbViews,
+    }),
+    onRehydrateStorage: () => (state) => {
+      if (state && typeof document !== "undefined") {
+        applyThemeTokens(state.themeMode, state.accentTheme);
+      }
+    },
+  }
+  )
 );
